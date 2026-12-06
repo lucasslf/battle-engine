@@ -23,3 +23,94 @@ jobs:
           deps=$(mvn -B -q dependency:list -DincludeScope=runtime | grep -c ':jar:' || true)
           echo "runtime dependencies: $deps"
           test "$deps" = "0"
+      # The viewer (viewer/) lands in a parallel slice and is not on
+      # master yet. Guard every viewer step on its presence so this
+      # workflow is green standalone; the steps activate automatically
+      # once viewer/ merges. Engine and viewer version in lockstep
+      # (1.1.0 first) and the viewer ships as a separate fat jar --
+      # viewer code never goes into the zero-dependency engine jar.
+      - name: Viewer smoke test (when viewer/ is present)
+        run: |
+          if [ -f viewer/build.sh ]; then
+            sh viewer/build.sh
+          else
+            echo "viewer/build.sh not present yet; skipping viewer smoke test"
+          fi
+      - name: Viewer package (when viewer/ is present)
+        run: |
+          if [ -f viewer/pom.xml ]; then
+            # Install the engine first: the viewer depends on the
+            # same-repo battle-engine artifact, which is not on
+            # Maven Central.
+            mvn -B install -DskipTests
+            mvn -B -f viewer/pom.xml package -DskipTests
+          fi
+          if [ -f viewer/build.sh ] || [ -f viewer/pom.xml ]; then
+            jar=$(find viewer -name 'battle-viewer*.jar' \
+              ! -name 'original-*' ! -name '*-sources.jar' \
+              ! -name '*-javadoc.jar' \
+              ! -name '*-tests.jar' | sort | head -n 1)
+            if [ -z "$jar" ]; then
+              echo "viewer/ is present but no battle-viewer fat jar was packaged" >&2
+              exit 1
+            fi
+            echo "viewer fat jar: $jar"
+            unzip -p "$jar" META-INF/MANIFEST.MF | grep -i '^Main-Class:'
+          else
+            echo "viewer/ not present yet; skipping viewer package"
+          fi
+      - name: Viewer version lockstep (when viewer/ is present)
+        run: |
+          if [ -f viewer/pom.xml ]; then
+            engine_version=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+            viewer_version=$(mvn -B -q -f viewer/pom.xml help:evaluate -Dexpression=project.version -DforceStdout)
+            echo "engine=$engine_version viewer=$viewer_version"
+            test "$engine_version" = "$viewer_version"
+          else
+            echo "viewer/pom.xml not present yet; skipping lockstep check"
+          fi
+  # Cross-platform proof for the local viewer story: the same engine
+  # and viewer must build on macOS and Windows, not just Linux.
+  # build.sh is a POSIX script (colon classpath separator), so macOS
+  # runs the smoke scripts while Windows builds/packages through
+  # Maven, which is the cross-platform path there.
+  cross-platform:
+    name: build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Engine smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: sh build.sh
+      - name: Engine package (Windows)
+        if: runner.os == 'Windows'
+        run: mvn -B package -DskipTests
+      - name: Viewer smoke test (macOS, when viewer/ is present)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -f viewer/build.sh ]; then
+            sh viewer/build.sh
+          else
+            echo "viewer/build.sh not present yet; skipping viewer smoke test"
+          fi
+      - name: Viewer package (when viewer/ is present)
+        shell: bash
+        run: |
+          if [ -f viewer/pom.xml ]; then
+            mvn -B install -DskipTests
+            mvn -B -f viewer/pom.xml package -DskipTests
+            ls viewer/target/battle-viewer*.jar
+          elif [ -f viewer/build.sh ]; then
+            echo "viewer/ has no pom.xml; skipping Maven viewer package (smoke script is POSIX-only, so no Windows viewer build)"
+          else
+            echo "viewer/ not present yet; skipping viewer package"
+          fi
