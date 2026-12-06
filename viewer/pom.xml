@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  battle-viewer: local battle visualizer/runner (slices 1-3 of
+  docs/local-visualizer-plan.md). Separate artifact from the
+  engine, versioned in lockstep; the fat jar bundles the engine so
+  `java -jar battle-viewer-X.Y.Z.jar` works with zero setup.
+  Viewer code must never enter the engine jar: that jar runs
+  untrusted robots in the production sandbox and stays
+  zero-dependency with no server/UI surface.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>lucasslf</groupId>
+    <artifactId>battle-viewer</artifactId>
+    <version>1.1.0</version>
+    <packaging>jar</packaging>
+    <name>Battle Viewer</name>
+    <description>Local battle visualizer and runner: watch live battles, replay recordings, debug paint/console.</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <maven.compiler.release>21</maven.compiler.release>
+        <!-- Lockstep with the viewer version; the BattleControl
+             pacing hook the viewer needs ships in engine 1.1.0. -->
+        <battle-engine.version>1.1.0</battle-engine.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>lucasslf</groupId>
+            <artifactId>battle-engine</artifactId>
+            <version>${battle-engine.version}</version>
+        </dependency>
+        <!-- No other dependencies on purpose: JDK HttpServer +
+             vanilla JS, no npm, no web framework. -->
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.16.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <mainClass>lucasslf.battle_engine.viewer.ViewerMain</mainClass>
+                                </transformer>
+                            </transformers>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
