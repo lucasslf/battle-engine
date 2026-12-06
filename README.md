@@ -1,9 +1,24 @@
 # battle-engine
 
-The lean Robocode-core replacement (Phase 4 of the
-Robocode Championship modernization). A Java 21 library with **zero
-runtime dependencies** that runs battles between robot jars — no
-Robocode code, no Robocode jars.
+A lean, clean-room battle engine compatible with classic Robocode
+robot jars. A Java 21 library with **zero runtime dependencies**
+that runs battles between robot jars — no Robocode code, no
+Robocode jars. "Robocode" is used nominatively for compatibility;
+see `THIRD-PARTY-NOTICES.md`.
+
+Extracted with history from
+[lucasslf/robocode_championship](https://github.com/lucasslf/robocode_championship)
+at commit `d9e9f79` (2026-12-06). The ladder app stays in that
+repository and consumes this engine as a pinned, versioned jar.
+
+## Releases
+
+Tagged releases (`vX.Y.Z`) publish `battle-engine-X.Y.Z.jar` plus a
+`.sha256` checksum as GitHub Release assets. Semantic versioning:
+breaking robot-API or recording-format changes bump major;
+simulation-behavior changes that alter battle outcomes bump at
+least minor and are called out in release notes. Consumers pin an
+exact version and verify the checksum; never a floating snapshot.
 
 Existing Java robot jars keep working: the engine provides the
 `robocode.*` base classes and event types those jars were compiled
@@ -14,8 +29,7 @@ battles and record them turn by turn.
 ## Layout
 
 ```
-battle-engine/
-  pom.xml                     Java 21, no dependencies; DemoBattle is the main class
+pom.xml                     Java 21, no dependencies; DemoBattle is the main class
   build.sh                    compile + self-test with plain javac/java (also used by CI)
   src/main/java/
     lucasslf/battle_engine/   the engine (BattleEngine, RobotHost, RobotLoader,
@@ -1518,13 +1532,12 @@ none of those belong in a headless engine.
 
 ## Build, test, demo
 
-Maven cannot resolve plugins on this VM (Java clients can't reach
-the internet from here), so the local build is plain `javac`/`java`
-— no downloads, no test framework. CI runs the same script.
+The self-test build is plain `javac`/`java` — no downloads, no
+test framework. CI runs the same script plus `mvn package`.
 
 ```sh
-sh battle-engine/build.sh        # compile + EngineSelfTest (219 checks)
-sh battle-engine/build.sh demo   # full battle, SmokeBotA vs SmokeBotB
+sh build.sh        # compile + EngineSelfTest
+mvn package        # build target/battle-engine-1.0.0.jar
 ```
 
 `DemoBattle` is the CLI: `DemoBattle <battleId> <jar1> [jar2 ...]

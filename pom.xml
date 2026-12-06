@@ -14,10 +14,10 @@
 
     <groupId>lucasslf</groupId>
     <artifactId>battle-engine</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <packaging>jar</packaging>
     <name>Robocode Championship Battle Engine</name>
-    <description>Lean, configurable battle engine replacing Robocode 1.9.3.9. In-process library for battle-service; records every battle turn by turn.</description>
+    <description>Lean, configurable battle engine replacing Robocode 1.9.3.9. Standalone library; records every battle turn by turn.</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

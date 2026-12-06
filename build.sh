@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build + self-test battle-engine with plain javac/java (no Maven
 # downloads needed). Used locally and by CI.
-# Usage: sh battle-engine/build.sh [test|demo]
+# Usage: sh build.sh [test]
 set -e
 cd "$(dirname "$0")"
 
@@ -17,15 +17,6 @@ javac --release 21 -d "$MAIN_OUT" @build/main-sources.txt
 echo "== compiling battle-engine (self-test) =="
 find src/test/java -name '*.java' > build/test-sources.txt
 javac --release 21 -cp "$MAIN_OUT" -d "$TEST_OUT" @build/test-sources.txt
-
-if [ "$1" = "demo" ]; then
-    echo "== demo battle: SmokeBotA vs SmokeBotB (full defaults) =="
-    exec java -cp "$MAIN_OUT" lucasslf.battle_engine.DemoBattle \
-        00000000-0000-0000-0000-000000000001 \
-        ../reference-battles/smoke.SmokeBotA_1.0.jar \
-        ../reference-battles/smoke.SmokeBotB_1.0.jar \
-        --recording build/demo-recording.jsonl
-fi
 
 echo "== running EngineSelfTest =="
 # PHASE2_ROBOTS_ENABLED=true for this test process only: the Phase 2
