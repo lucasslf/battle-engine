@@ -1537,7 +1537,7 @@ test framework. CI runs the same script plus `mvn package`.
 
 ```sh
 sh build.sh        # compile + EngineSelfTest
-mvn package        # build target/battle-engine-1.0.0.jar
+mvn package        # build target/battle-engine-1.1.0.jar
 ```
 
 `DemoBattle` is the CLI: `DemoBattle <battleId> <jar1> [jar2 ...]

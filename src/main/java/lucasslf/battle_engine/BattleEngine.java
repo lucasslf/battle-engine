@@ -46,6 +46,9 @@ import robocode.Droid;
  *       and the round ends (spec section 13 — no match kill).</li>
  *   <li>Status events queue; deaths resolve.</li>
  *   <li>The turn is recorded.</li>
+ *   <li>The optional {@link BattleControl} hook runs (pause/step/
+ *       pacing for a locally watched battle; absent in
+ *       production).</li>
  * </ol>
  *
  * <h2>Inactivity (slice 5, shared counter since the
@@ -128,6 +131,13 @@ public final class BattleEngine {
     final UUID battleId;
     final BattleConfig config;
     final RecordingWriter recording;
+    /**
+     * Optional pacing/control hook, or null for no control (the
+     * production path: the battle runs flat-out, unchanged).
+     * Called once per turn after the turn is recorded; see
+     * {@link BattleControl}.
+     */
+    private final BattleControl control;
 
     /** Current turn within the round, 0-based. */
     volatile long turn;
@@ -222,9 +232,34 @@ public final class BattleEngine {
     private int consecutiveDraws;
 
     public BattleEngine(UUID battleId, BattleConfig config, RecordingWriter recording) {
+        this(battleId, config, recording, null);
+    }
+
+    /**
+     * @param control optional pacing/control hook called once per
+     *                turn after the turn is recorded, or null for
+     *                no control (identical to the three-argument
+     *                constructor)
+     */
+    public BattleEngine(UUID battleId, BattleConfig config, RecordingWriter recording,
+                        BattleControl control) {
         this.battleId = battleId;
         this.config = config;
         this.recording = recording;
+        this.control = control;
+    }
+
+    /**
+     * Internal carrier for a {@link BattleControl} abort: thrown
+     * under the turn lock when the control throws, caught by
+     * {@link #runRound} outside the lock so robot threads can be
+     * joined through the normal round-end path before the abort
+     * is rethrown to the caller in its documented shape.
+     */
+    private static final class ControlAbort extends RuntimeException {
+        ControlAbort(Throwable cause) {
+            super(cause);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -240,6 +275,15 @@ public final class BattleEngine {
      * scores no survival points and no firsts. Inactivity never
      * kills the match: the drain ends the round (drawn, or with a
      * winner if one robot dies first) and the battle plays on.
+     *
+     * <p>If a {@link BattleControl} was supplied and aborts the
+     * battle by throwing {@link InterruptedException} (or the
+     * engine thread is interrupted while blocked in the control),
+     * robot threads are wound down, no results are returned, the
+     * recording gets no {@code battle_ended} event, and this
+     * method throws {@link IOException} with the
+     * {@code InterruptedException} as cause and the interrupt
+     * status restored.
      */
     public List<BattleResult> runBattle(List<RobotSpec> specs) throws IOException {
         // Reserve the real stdout/stderr before any robot code
@@ -408,28 +452,55 @@ public final class BattleEngine {
             host.startRound();
         }
 
-        while (roundActive) {
-            synchronized (lock) {
-                waitForAllParkedLocked();
-                if (!roundActive) {
-                    break;
-                }
-                applyTurnLocked();
-                if (matchKilledReason != null) {
-                    // Killed (inconclusive backstop, set by
-                    // endRoundLocked): the partial round scores
-                    // nothing — no survival, no firsts, no
-                    // round_ended event. The match_killed event
-                    // carries the reason; battle_ended repeats it.
-                    // No mid-round kill exists anymore: inactivity
-                    // ends the round via the drain, it never kills
-                    // the match (spec section 13).
-                    recordMatchKilledLocked();
-                    roundActive = false;
-                } else if (aliveCount() <= 1 || turn >= config.maxTurnsPerRound()) {
-                    endRoundLocked();
+        try {
+            while (roundActive) {
+                synchronized (lock) {
+                    waitForAllParkedLocked();
+                    if (!roundActive) {
+                        break;
+                    }
+                    applyTurnLocked();
+                    if (matchKilledReason != null) {
+                        // Killed (inconclusive backstop, set by
+                        // endRoundLocked): the partial round scores
+                        // nothing — no survival, no firsts, no
+                        // round_ended event. The match_killed event
+                        // carries the reason; battle_ended repeats it.
+                        // No mid-round kill exists anymore: inactivity
+                        // ends the round via the drain, it never kills
+                        // the match (spec section 13).
+                        recordMatchKilledLocked();
+                        roundActive = false;
+                    } else if (aliveCount() <= 1 || turn >= config.maxTurnsPerRound()) {
+                        endRoundLocked();
+                    }
                 }
             }
+        } catch (ControlAbort abort) {
+            // BattleControl aborted the battle: applyTurnLocked
+            // already marked the round inactive and notified the
+            // parked robots under the lock. Join them here,
+            // outside the lock, through the normal round-end path
+            // (they unwind on the inactive round; joinRound
+            // interrupts any that ignore it, so this is bounded).
+            // No console/debug flush and no round_ended or
+            // battle_ended event: the recording of an aborted
+            // battle is intentionally incomplete. The interrupt
+            // status is restored only after the joins, so they
+            // get their normal window to wind down.
+            for (RobotHost host : hosts) {
+                host.joinRound();
+            }
+            Throwable cause = abort.getCause();
+            if (cause instanceof InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("battle aborted by BattleControl",
+                        interrupted);
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw (Error) cause;
         }
         for (RobotHost host : hosts) {
             host.joinRound();
@@ -736,7 +807,37 @@ public final class BattleEngine {
         // it carry the current clock (see eventTime()).
         inTurnSimulation = false;
         totalTurns++;
+        long recordedTurn = turn;
         turn++;
+        // 10. Pacing/control hook (null in production): called
+        // once per turn, after the turn is recorded and before
+        // the robots are woken, still under the turn lock so
+        // parked robots stay frozen while it blocks (pause/step/
+        // pacing cannot give them extra compute time or change
+        // the outcome). Throwing aborts the battle: mark the
+        // round inactive and wake the robots so they unwind,
+        // then let runRound join them outside the lock.
+        if (control != null) {
+            try {
+                // An interrupt delivered outside the call (e.g.
+                // while waiting for robots to park, where the
+                // wait restores the flag and returns) is honored
+                // at this turn boundary even if the control
+                // itself would return normally, so interrupting
+                // the engine thread is a reliable stop.
+                if (Thread.interrupted()) {
+                    throw new InterruptedException("battle interrupted");
+                }
+                control.onTurn(recordedTurn);
+                if (Thread.interrupted()) {
+                    throw new InterruptedException("battle interrupted");
+                }
+            } catch (InterruptedException | RuntimeException | Error e) {
+                roundActive = false;
+                lock.notifyAll();
+                throw new ControlAbort(e);
+            }
+        }
         // Wake the parked robots: they dispatch their events, run
         // their code and park again for the new turn. (The engine
         // holds the lock here, so they only proceed once it waits
