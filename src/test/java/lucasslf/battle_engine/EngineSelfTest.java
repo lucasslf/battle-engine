@@ -1,6 +1,7 @@
 package lucasslf.battle_engine;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
@@ -81,6 +82,7 @@ public final class EngineSelfTest {
     public static void main(String[] args) throws Exception {
         testNoOpBattleDrawsAllRounds();
         testDeterminism();
+        testBattleControlDeterminismAndAbort();
         testSeedSecrecyAndFreshness();
         testNonDefaultConfig();
         testShooting();
@@ -224,6 +226,145 @@ public final class EngineSelfTest {
         check("determinism: recording is non-trivial", first.length() > 10_000);
         check("determinism: recording carries no seed field",
                 !first.contains("\"seed\""));
+    }
+
+    /**
+     * BattleControl (local visualizer slice 0): a pacing/pausing
+     * control must not change the outcome for a given seed — the
+     * recording and results are identical to the no-control
+     * (production) path — and the hook fires once per recorded
+     * turn with the recorded 0-based turn number. Throwing
+     * InterruptedException aborts cleanly: IOException with the
+     * interrupt as cause and status restored, no battle_ended,
+     * robot threads wound down. A runtime exception aborts and
+     * propagates as-is.
+     */
+    private static void testBattleControlDeterminismAndAbort() throws Exception {
+        UUID battleId = UUID.fromString("33333333-3333-3333-3333-333333333333");
+        BattleConfig config = BattleConfig.builder().seed(11).rounds(2)
+                .maxTurnsPerRound(60).maxTurnWaitMillis(1000).build();
+        ControlledOutcome baseline =
+                runWithControl(battleId, config, "MoverA", "MoverB", null);
+        List<Long> controlledTurns = new ArrayList<>();
+        BattleControl pacing = turn -> {
+            controlledTurns.add(turn);
+            // Pace every turn, with a longer pause mid-round.
+            Thread.sleep(turn == 10 ? 25 : 1);
+        };
+        ControlledOutcome controlled =
+                runWithControl(battleId, config, "MoverA", "MoverB", pacing);
+        check("battle-control: pacing/pausing recording identical to no control",
+                controlled.recording().equals(baseline.recording()));
+        check("battle-control: pacing/pausing results identical to no control",
+                controlled.results().toString()
+                        .equals(baseline.results().toString()));
+        long recordedTurns = baseline.recording().lines()
+                .filter(line -> line.contains("\"type\":\"turn\"")).count();
+        check("battle-control: called once per recorded turn ("
+                        + controlledTurns.size() + " calls, "
+                        + recordedTurns + " turns)",
+                controlledTurns.size() == recordedTurns && recordedTurns == 120);
+        List<Long> expectedTurns = new ArrayList<>();
+        for (int round = 0; round < 2; round++) {
+            for (long turn = 0; turn < 60; turn++) {
+                expectedTurns.add(turn);
+            }
+        }
+        check("battle-control: turn numbers are recorded 0-based, reset per round",
+                controlledTurns.equals(expectedTurns));
+
+        // Abort via InterruptedException at turn 5.
+        StringWriter abortOut = new StringWriter();
+        IOException abort = null;
+        try (JsonLinesRecordingWriter writer =
+                     new JsonLinesRecordingWriter(abortOut)) {
+            BattleEngine engine = new BattleEngine(battleId, config, writer,
+                    turn -> {
+                        if (turn == 5) {
+                            throw new InterruptedException("stop");
+                        }
+                    });
+            engine.runBattle(List.of(
+                    RobotSpec.fromInstance("AbortA", new MoverRobot()),
+                    RobotSpec.fromInstance("AbortB", new NoOpRobot())));
+        } catch (IOException e) {
+            abort = e;
+        }
+        boolean interruptRestored = Thread.interrupted();
+        check("battle-control abort: IOException with InterruptedException cause",
+                abort != null
+                        && abort.getCause() instanceof InterruptedException);
+        check("battle-control abort: interrupt status restored",
+                interruptRestored);
+        String abortRecording = abortOut.toString();
+        check("battle-control abort: recording stops after turn 5, no battle_ended",
+                abortRecording.lines()
+                        .filter(line -> line.contains("\"type\":\"turn\""))
+                        .count() == 6
+                        && !abortRecording.contains("\"type\":\"battle_ended\"")
+                        && !abortRecording.contains("\"type\":\"round_ended\""));
+        check("battle-control abort: robot threads wound down",
+                Thread.getAllStackTraces().keySet().stream()
+                        .noneMatch(t -> t.isAlive()
+                                && t.getName().contains("Abort")));
+
+        // Abort via a runtime exception propagates as-is.
+        IllegalStateException runtimeAbort = null;
+        try {
+            runWithControl(battleId, config, "MoverA", "MoverB", turn -> {
+                if (turn == 2) {
+                    throw new IllegalStateException("stop");
+                }
+            });
+        } catch (IllegalStateException e) {
+            runtimeAbort = e;
+        }
+        check("battle-control abort: runtime exception propagates",
+                runtimeAbort != null && "stop".equals(runtimeAbort.getMessage()));
+
+        // Interrupting the engine thread aborts at the turn
+        // boundary even when the control returns normally.
+        IOException interruptAbort = null;
+        try {
+            runWithControl(battleId, config, "MoverA", "MoverB", turn -> {
+                if (turn == 3) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        } catch (IOException e) {
+            interruptAbort = e;
+        }
+        boolean interruptRestoredAgain = Thread.interrupted();
+        check("battle-control abort: engine-thread interrupt aborts battle",
+                interruptAbort != null
+                        && interruptAbort.getCause()
+                                instanceof InterruptedException
+                        && interruptRestoredAgain);
+    }
+
+    private record ControlledOutcome(List<BattleResult> results,
+                                     String recording) {
+    }
+
+    /**
+     * Runs Mover vs NoOp under the given names; a null control
+     * uses the three-argument (production) constructor.
+     */
+    private static ControlledOutcome runWithControl(UUID battleId,
+            BattleConfig config, String nameA, String nameB,
+            BattleControl control) throws Exception {
+        StringWriter out = new StringWriter();
+        List<BattleResult> results;
+        try (JsonLinesRecordingWriter writer =
+                     new JsonLinesRecordingWriter(out)) {
+            BattleEngine engine = control == null
+                    ? new BattleEngine(battleId, config, writer)
+                    : new BattleEngine(battleId, config, writer, control);
+            results = engine.runBattle(List.of(
+                    RobotSpec.fromInstance(nameA, new MoverRobot()),
+                    RobotSpec.fromInstance(nameB, new NoOpRobot())));
+        }
+        return new ControlledOutcome(results, out.toString());
     }
 
     /**
