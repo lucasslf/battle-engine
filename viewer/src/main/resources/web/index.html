@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>battle-viewer</title>
+<link rel="stylesheet" href="/style.css?token=__VIEWER_TOKEN__">
+</head>
+<body>
+<header>
+  <h1>battle-viewer <span id="version"></span></h1>
+  <span id="status" class="status">idle</span>
+  <span id="seedLabel" class="seed"></span>
+</header>
+
+<main>
+  <section class="stage">
+    <canvas id="arena" width="800" height="600"></canvas>
+    <div class="transport">
+      <button id="playBtn" title="Play/pause (space)">▶</button>
+      <button id="stepBtn" title="Step 1 turn (→)">⏭</button>
+      <button id="step10Btn" title="Step 10 turns (shift+→)">⏭10</button>
+      <button id="roundBtn" title="Jump to next round (R)">round ⏭</button>
+      <label>round
+        <select id="roundSelect"></select>
+      </label>
+      <input id="scrub" type="range" min="0" max="0" value="0" step="1"
+             title="Scrub (←/→)">
+      <span id="frameLabel">no battle</span>
+      <label>speed
+        <select id="speed">
+          <option value="1">1 tps</option>
+          <option value="5">5 tps</option>
+          <option value="15">15 tps</option>
+          <option value="30" selected>30 tps</option>
+          <option value="60">60 tps</option>
+          <option value="120">120 tps</option>
+          <option value="300">300 tps</option>
+          <option value="1000">1000 tps</option>
+          <option value="0">flat out</option>
+        </select>
+      </label>
+      <label title="Follow the live edge while a battle runs">
+        <input id="follow" type="checkbox" checked> follow live
+      </label>
+    </div>
+    <div id="paintToggles" class="paint-toggles"></div>
+    <div id="errorBox" class="error-box" hidden></div>
+    <div class="panels">
+      <div class="panel">
+        <h2>Robots <span class="hint">(click one on the arena to inspect)</span></h2>
+        <table id="robotTable">
+          <thead><tr><th></th><th>robot</th><th>energy</th><th>gun heat</th>
+          <th>score</th><th>vel</th><th>pos</th><th>headings b/g/r</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="inspector" class="inspector">No robot selected.</div>
+        <h2>Results</h2>
+        <div id="results">—</div>
+      </div>
+      <div class="panel">
+        <h2>Console / debug
+          <select id="consoleFilter"><option value="">all robots</option></select>
+          <input id="consoleSearch" type="search" placeholder="filter text">
+        </h2>
+        <pre id="console" class="console"></pre>
+        <h2>Debug properties</h2>
+        <div id="debugProps">—</div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="setup">
+    <h2>Live battle</h2>
+    <label>scan folders (one per line; jar paths work too)
+      <textarea id="scanDirs" rows="3"></textarea>
+    </label>
+    <div class="row">
+      <button id="scanBtn">Scan for robots</button>
+      <button id="samplesBtn">Sample robots</button>
+    </div>
+    <div id="robotPicker" class="picker">No robots yet — scan a folder or load the samples.</div>
+    <div class="grid">
+      <label>rounds <input id="rounds" type="number" value="10" min="1"></label>
+      <label>arena
+        <select id="arenaPreset">
+          <option value="800x600" selected>800×600 classic</option>
+          <option value="1000x1000">1000×1000</option>
+          <option value="1200x900">1200×900</option>
+          <option value="600x600">600×600</option>
+        </select>
+      </label>
+      <label>width <input id="width" type="number" value="800" min="100"></label>
+      <label>height <input id="height" type="number" value="600" min="100"></label>
+      <label>gun cooling <input id="gunCooling" type="number" value="0.1" step="0.01" min="0.01"></label>
+      <label>inactivity <input id="inactivity" type="number" value="450" min="0"></label>
+      <label>seed (blank = fresh) <input id="seed" type="text" placeholder="fresh"></label>
+    </div>
+    <label title="1000ms CPU budget per turn instead of the ladder-faithful 6ms">
+      <input id="generousCpu" type="checkbox"> generous CPU budget (not ladder-faithful)
+    </label>
+    <div class="row">
+      <button id="runBtn" class="primary">Run battle</button>
+      <button id="rerunBtn" title="Re-run same setup, reload jars from disk">Re-run</button>
+      <button id="rerunFreshBtn" title="Re-run with a fresh seed">Re-run fresh seed</button>
+      <button id="stopBtn">Stop</button>
+    </div>
+    <label title="Auto re-run (same seed) when a selected jar changes on disk">
+      <input id="watch" type="checkbox"> watch jars, auto re-run on change
+    </label>
+    <div class="row">
+      <input id="savePath" type="text" placeholder="~/battle.jsonl.gz">
+      <button id="saveBtn">Save recording</button>
+    </div>
+
+    <h2>Presets</h2>
+    <div class="row">
+      <select id="presetSelect">
+        <option value="">— choose —</option>
+        <option value="__access">ladder access (10 rounds)</option>
+        <option value="__main">ladder main (35 rounds)</option>
+        <option value="__classic">classic 800×600 (50 rounds)</option>
+      </select>
+      <button id="applyPresetBtn">Apply</button>
+    </div>
+    <div class="row">
+      <input id="presetName" type="text" placeholder="preset name">
+      <button id="savePresetBtn">Save preset</button>
+      <button id="deletePresetBtn">Delete</button>
+    </div>
+
+    <h2>Replay recording</h2>
+    <div class="row">
+      <input id="replayPath" type="text" placeholder="/path/to/battle.jsonl[.gz]">
+      <button id="replayBtn">Open</button>
+    </div>
+
+    <h2>History</h2>
+    <div id="history" class="history">—</div>
+
+    <h2>Shortcuts</h2>
+    <p class="hint">space play/pause · ←/→ step · shift+→ step 10 ·
+       R next round · L follow live · 1–9 speed presets</p>
+  </aside>
+</main>
+
+<script>
+window.VIEWER_TOKEN = "__VIEWER_TOKEN__";
+</script>
+<script src="/app.js?token=__VIEWER_TOKEN__"></script>
+</body>
+</html>
