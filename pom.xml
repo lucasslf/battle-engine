@@ -14,7 +14,7 @@
 
     <groupId>lucasslf</groupId>
     <artifactId>battle-engine</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <packaging>jar</packaging>
     <name>Robocode Championship Battle Engine</name>
     <description>Lean, configurable battle engine replacing Robocode 1.9.3.9. Standalone library; records every battle turn by turn.</description>
