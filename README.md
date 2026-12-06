@@ -14,17 +14,68 @@ repository and consumes this engine as a pinned, versioned jar.
 ## Releases
 
 Tagged releases (`vX.Y.Z`) publish `battle-engine-X.Y.Z.jar` plus a
-`.sha256` checksum as GitHub Release assets. Semantic versioning:
-breaking robot-API or recording-format changes bump major;
+`.sha256` checksum as GitHub Release assets. Starting with v1.1.0,
+releases also publish `battle-viewer-X.Y.Z.jar` plus its `.sha256`
+checksum (see "Local viewer" below). Semantic versioning: breaking
+robot-API or recording-format changes bump major;
 simulation-behavior changes that alter battle outcomes bump at
 least minor and are called out in release notes. Consumers pin an
 exact version and verify the checksum; never a floating snapshot.
 
+**Engine and viewer version in lockstep:** one tag, one version
+number, both jars. The viewer bundles the matching engine, so a
+`battle-viewer-1.1.0.jar` always runs battles with the 1.1.0 engine
+— do not mix a viewer with a different engine version. Viewer code
+never goes into the engine jar: that jar runs untrusted robots in
+the production sandbox and stays zero-dependency with no server/UI
+surface.
+
 Existing Java robot jars keep working: the engine provides the
 `robocode.*` base classes and event types those jars were compiled
-against, so a jar uploaded today runs here unchanged. The viewer for
-the recordings is a later deliverable; the engine's job is to fight
-battles and record them turn by turn.
+against, so a jar uploaded today runs here unchanged. The engine's
+job is to fight battles and record them turn by turn; the viewer is
+how you watch them locally.
+
+## Local viewer
+
+`battle-viewer` is a local app for robot development, like legacy
+Robocode: pick robot jars from disk, run a battle on your own
+machine, watch it live, use paint/console/debug output to debug,
+tweak, re-run. No account, no ladder, no network beyond localhost —
+it binds only `127.0.0.1`. It can also replay a saved recording
+(`.jsonl` / `.jsonl.gz`), including one from the ladder.
+
+Install: you need Java 21 or newer (`java -version`). Download
+`battle-viewer-1.1.0.jar` and `battle-viewer-1.1.0.jar.sha256` from
+the v1.1.0 GitHub Release and verify the checksum before running
+it:
+
+```sh
+# macOS / Linux
+shasum -a 256 -c battle-viewer-1.1.0.jar.sha256   # or: sha256sum -c ...
+```
+
+```powershell
+# Windows (PowerShell): compare with the value in the .sha256 file
+Get-FileHash battle-viewer-1.1.0.jar -Algorithm SHA256
+```
+
+Run it:
+
+```sh
+java -jar battle-viewer-1.1.0.jar
+```
+
+That starts the local server and opens the viewer in your browser
+(if the browser does not open, copy the `127.0.0.1` URL it prints
+in the terminal). Keep the terminal open while you use it; Ctrl+C
+stops it. The viewer is a single self-contained fat jar — there is
+nothing else to install, and you do not need the engine jar beside
+it.
+
+First battle, paint debugging, seed pinning, watch mode, recording
+replay, and troubleshooting are covered in the tutorial:
+[docs/local-visualizer.md](docs/local-visualizer.md).
 
 ## Layout
 
@@ -45,6 +96,11 @@ pom.xml                     Java 21, no dependencies; DemoBattle is the main cla
   src/test/java/
     lucasslf/battle_engine/   EngineSelfTest (plain-Java runner, no framework)
     lucasslf/battle_engine/test/  NoOpRobot, MoverRobot, ShooterRobot
+viewer/                       battle-viewer local visualizer (separate module,
+                              lockstep version, shipped as a fat jar; never
+                              part of the engine jar)
+  viewer/build.sh             viewer build + smoke test (also used by CI)
+docs/local-visualizer.md      local viewer tutorial
 ```
 
 ## The turn gate (threading model)
