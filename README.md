@@ -24,7 +24,7 @@ exact version and verify the checksum; never a floating snapshot.
 
 **Engine and viewer version in lockstep:** one tag, one version
 number, both jars. The viewer bundles the matching engine, so a
-`battle-viewer-1.1.0.jar` always runs battles with the 1.1.0 engine
+`battle-viewer-1.1.1.jar` always runs battles with the 1.1.1 engine
 — do not mix a viewer with a different engine version. Viewer code
 never goes into the engine jar: that jar runs untrusted robots in
 the production sandbox and stays zero-dependency with no server/UI
@@ -46,24 +46,24 @@ it binds only `127.0.0.1`. It can also replay a saved recording
 (`.jsonl` / `.jsonl.gz`), including one from the ladder.
 
 Install: you need Java 21 or newer (`java -version`). Download
-`battle-viewer-1.1.0.jar` and `battle-viewer-1.1.0.jar.sha256` from
-the v1.1.0 GitHub Release and verify the checksum before running
+`battle-viewer-1.1.1.jar` and `battle-viewer-1.1.1.jar.sha256` from
+the v1.1.1 GitHub Release and verify the checksum before running
 it:
 
 ```sh
 # macOS / Linux
-shasum -a 256 -c battle-viewer-1.1.0.jar.sha256   # or: sha256sum -c ...
+shasum -a 256 -c battle-viewer-1.1.1.jar.sha256   # or: sha256sum -c ...
 ```
 
 ```powershell
 # Windows (PowerShell): compare with the value in the .sha256 file
-Get-FileHash battle-viewer-1.1.0.jar -Algorithm SHA256
+Get-FileHash battle-viewer-1.1.1.jar -Algorithm SHA256
 ```
 
 Run it:
 
 ```sh
-java -jar battle-viewer-1.1.0.jar
+java -jar battle-viewer-1.1.1.jar
 ```
 
 That starts the local server and opens the viewer in your browser
@@ -1593,7 +1593,7 @@ test framework. CI runs the same script plus `mvn package`.
 
 ```sh
 sh build.sh        # compile + EngineSelfTest
-mvn package        # build target/battle-engine-1.1.0.jar
+mvn package        # build target/battle-engine-1.1.1.jar
 ```
 
 `DemoBattle` is the CLI: `DemoBattle <battleId> <jar1> [jar2 ...]
