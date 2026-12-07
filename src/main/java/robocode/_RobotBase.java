@@ -15,8 +15,18 @@ public abstract class _RobotBase implements IBasicRobot, Runnable {
 
     IBasicRobotPeer peer;
 
-    /** Robot output stream (System.out by default; set by the engine). */
-    public PrintStream out;
+    /**
+     * Robot output stream. Defaults to {@code System.out} so it is
+     * never null in a constructor or field initializer — the engine
+     * loads robots with its output guard installed, so during
+     * load/per-round re-instantiation {@code System.out} is the
+     * guard's routing stream and constructor output is buffered
+     * into this robot's console capture. The engine replaces it
+     * with the bounded console capture before {@code run()}.
+     * A reference captured in a constructor keeps routing to the
+     * same capture.
+     */
+    public PrintStream out = System.out;
 
     _RobotBase() {
     }

@@ -97,6 +97,95 @@ final class CapturingGraphics2D extends Graphics2D {
         this.delegate = delegate;
     }
 
+    private static boolean warmedUp;
+
+    /**
+     * Pay the one-time AWT/font subsystem initialization cost
+     * before any robot code runs (agent feedback item 6). The
+     * first {@code BufferedImage.createGraphics()} and especially
+     * the first {@code drawString}/{@code getFontMetrics} in a
+     * fresh JVM load the graphics pipeline and font machinery —
+     * hundreds of milliseconds of CPU on a cold sandbox. Charged
+     * to whichever robot painted first, that read as ~85-100
+     * skipped turns in round 1 whenever the first
+     * {@code getGraphics()}/paint call landed after the
+     * early-round CPU-budget multiplier expired (onPaint CPU is
+     * forgiven, but painting from run()/a handler is not).
+     * Warming up once per JVM at battle start — before robots
+     * load, so constructor painting is covered too — moves the
+     * cost off every robot's budget. Best-effort: a headless/AWT
+     * failure here must not fail the battle; painting then
+     * behaves as it did before the warm-up existed.
+     */
+    static synchronized void warmUp() {
+        if (warmedUp) {
+            return;
+        }
+        warmedUp = true;
+        try {
+            CapturingGraphics2D g =
+                    new CapturingGraphics2D(new PaintBuffer());
+            g.setColor(Color.RED);
+            g.fillRect(0, 0, 10, 10);
+            g.drawRect(0, 0, 10, 10);
+            g.clearRect(0, 0, 5, 5);
+            g.drawOval(0, 0, 10, 10);
+            g.fillOval(0, 0, 10, 10);
+            g.drawArc(0, 0, 10, 10, 0, 90);
+            g.fillArc(0, 0, 10, 10, 0, 90);
+            g.drawLine(0, 0, 10, 10);
+            g.drawPolyline(new int[] {0, 5, 10},
+                    new int[] {0, 5, 0}, 3);
+            g.drawPolygon(new int[] {0, 5, 10},
+                    new int[] {0, 5, 0}, 3);
+            g.fillPolygon(new int[] {0, 5, 10},
+                    new int[] {0, 5, 0}, 3);
+            g.drawRoundRect(0, 0, 10, 10, 2, 2);
+            g.fillRoundRect(0, 0, 10, 10, 2, 2);
+            // Font loading is the expensive part: exercise text
+            // rendering and metrics for the logical font families
+            // robots commonly name.
+            for (String family : new String[] {Font.SANS_SERIF,
+                    Font.SERIF, Font.MONOSPACED}) {
+                g.setFont(new Font(family, Font.PLAIN, 12));
+                g.drawString("warmup", 0, 0);
+                g.drawString("warmup", 0f, 0f);
+                g.getFontMetrics();
+                g.getFontMetrics(g.getFont());
+                g.getFontRenderContext();
+            }
+            g.setStroke(new BasicStroke(2f));
+            g.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, 0.5f));
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+                    RenderingHints.VALUE_ANTIALIAS_ON);
+            g.translate(1, 1);
+            g.rotate(0.1);
+            g.scale(1.1, 1.1);
+            g.shear(0.1, 0.1);
+            g.draw(new Ellipse2D.Double(0, 0, 10, 10));
+            g.fill(new Rectangle2D.Double(0, 0, 10, 10));
+            g.draw(new Line2D.Double(0, 0, 10, 10));
+            g.draw(new Arc2D.Double(0, 0, 10, 10, 0, 90,
+                    Arc2D.OPEN));
+            java.awt.geom.Path2D path =
+                    new java.awt.geom.Path2D.Double();
+            path.moveTo(0, 0);
+            path.lineTo(10, 10);
+            path.quadTo(5, 15, 10, 0);
+            path.closePath();
+            g.fill(path);
+            g.setClip(0, 0, 10, 10);
+            g.clipRect(0, 0, 5, 5);
+            Graphics copy = g.create();
+            copy.drawString("warmup", 0, 0);
+            copy.dispose();
+            g.dispose();
+        } catch (Throwable ignored) {
+            // Best-effort only (see above).
+        }
+    }
+
     static String colorJson(Color color) {
         if (color == null) {
             return null;

@@ -27,8 +27,13 @@ carries `type` and `battleId`; round-scoped events also carry
     with an in-band `...[console truncated]` marker and excess is
     dropped. A `flush()` mid-line does not split the line, and
     multi-byte UTF-8 split across writes decodes correctly.
-    Constructor/static-init `System.out` output is discarded by
-    the output guard (it would precede `battle_started`).
+    Constructor/static-init output (via `out`, which defaults to
+    the guard's routing `System.out` during load, or via
+    `System.out`/`System.err` directly) is buffered by the output
+    guard and emitted inside the round it precedes — load output
+    in round 1, per-round re-instantiation output in its round —
+    after `round_started` and before `run()` output, under the
+    same bounds. Closing `out` does not silence later lines.
   - `paint` events: drawing captured from `onPaint(Graphics2D)`
     (dispatched once per turn after the status batch, never
     before `run()` starts) and from `getGraphics()` calls in
