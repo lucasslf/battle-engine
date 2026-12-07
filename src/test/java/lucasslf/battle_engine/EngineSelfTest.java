@@ -39,6 +39,7 @@ import lucasslf.battle_engine.test.AllEventsRobot;
 import lucasslf.battle_engine.test.ExecInStatusRobot;
 import lucasslf.battle_engine.test.GraphicsProbeRobot;
 import lucasslf.battle_engine.test.CaptureFloodRobot;
+import lucasslf.battle_engine.test.ConsoleProbeRobot;
 import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
@@ -124,6 +125,8 @@ public final class EngineSelfTest {
         testSetTurnReplaces();
         testGraphicsNonNull();
         testCaptureCaps();
+        testConsoleConstructorAndClose();
+        testGraphicsWarmUpColdJvm();
         testTeammatesNullForLoneRobot();
         testRunReturnStillDispatchesEvents();
         testFreshInstancePerRound();
@@ -1931,6 +1934,95 @@ public final class EngineSelfTest {
                         && !clipped.contains("20000")
                         && !clipped.contains("40000")
                         && !clipped.contains("-20000"));
+    }
+
+    /**
+     * Feedback item 7: console lines from setup contexts must not
+     * drop. Before the fix {@code out} was null in the constructor
+     * (an NPE or a silently skipped debug line), constructor/
+     * static-init {@code System.out} was discarded by the output
+     * guard, a stream captured in a field initializer never
+     * routed, and {@code out.close()} silenced the rest of the
+     * battle. Constructor lines appear once per construction —
+     * load plus one fresh instance per round (3 for 2 rounds) —
+     * buffered and emitted inside their round, after
+     * round_started and before run() output.
+     */
+    private static void testConsoleConstructorAndClose()
+            throws Exception {
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(2)
+                .maxTurnsPerRound(30).build();
+        String recording = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4"),
+                config,
+                RobotSpec.fromClass(ConsoleProbeRobot.class),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("console: static-init line captured once",
+                countOccurrences(recording, "console-static-init") == 1);
+        check("console: constructor out lines captured (load + 2 rounds)",
+                countOccurrences(recording,
+                        "console-constructor-out") == 3);
+        check("console: constructor System.out lines captured",
+                countOccurrences(recording,
+                        "console-constructor-sysout") == 3);
+        check("console: captured stream reference routes",
+                countOccurrences(recording, "console-captured-ref") == 2);
+        check("console: close does not silence later lines/rounds",
+                countOccurrences(recording, "console-after-close") == 2);
+        check("console: round-end partial line flushed",
+                countOccurrences(recording,
+                        "console-round-ended-partial") == 2);
+        int firstRoundStarted = recording.indexOf(
+                "\"type\":\"round_started\"");
+        int secondRoundStarted = recording.indexOf(
+                "\"type\":\"round_started\"", firstRoundStarted + 1);
+        int firstConstructor = recording.indexOf(
+                "console-constructor-out");
+        int lastConstructor = recording.lastIndexOf(
+                "console-constructor-out");
+        check("console: setup lines land inside their round",
+                firstConstructor > firstRoundStarted
+                        && lastConstructor > secondRoundStarted);
+        check("console: setup lines precede run() lines",
+                firstConstructor < recording.indexOf("console-run"));
+    }
+
+    /**
+     * Feedback item 6: in a cold JVM, a robot whose first
+     * getGraphics()/drawString lands after the early-round CPU
+     * multiplier (turn 20, from run()) must not be charged the
+     * one-time AWT/font initialization as skipped turns. Runs in
+     * a child JVM — this JVM's AWT is already warm.
+     */
+    private static void testGraphicsWarmUpColdJvm() throws Exception {
+        Process process = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java")
+                        .toString(),
+                "-cp", System.getProperty("java.class.path"),
+                "lucasslf.battle_engine.test.GraphicsWarmupProbe")
+                .redirectErrorStream(true).start();
+        String output = new String(
+                process.getInputStream().readAllBytes(),
+                StandardCharsets.UTF_8);
+        int exit = process.waitFor();
+        check("graphics warm-up: cold-JVM probe completes",
+                exit == 0 && output.contains("paint=true")
+                        && output.contains("console=true"));
+        // Not exactly zero: a cold JVM still skips an occasional
+        // turn to class loading/JIT/scheduling noise (a no-paint
+        // control skips 0-2 on this machine). The regression is
+        // the AWT/font charge — 19-29 skipped here with the
+        // warm-up disabled, ~85-100 in the production sandbox —
+        // so assert an order of magnitude below that.
+        long skipped = -1;
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("skipped=(\\d+)").matcher(output);
+        if (matcher.find()) {
+            skipped = Long.parseLong(matcher.group(1));
+        }
+        check("graphics warm-up: first paint skips no AWT-init turns"
+                + " (skipped=" + skipped + ")",
+                skipped >= 0 && skipped <= 8);
     }
 
     /**

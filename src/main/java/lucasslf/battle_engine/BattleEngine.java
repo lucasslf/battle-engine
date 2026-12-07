@@ -293,8 +293,16 @@ public final class BattleEngine {
         // channel into a double forfeit (issue #149).
         outputGuard = RobotOutputGuard.install(false);
         try {
+            // Pay one-time AWT/font initialization before any
+            // robot code runs or CPU accounting starts, so the
+            // first robot to paint is not charged ~85-100 skipped
+            // turns for it (feedback item 6).
+            CapturingGraphics2D.warmUp();
             loadRobots(specs);
             writeBattleStarted();
+            // Constructor/static-init output buffered during load
+            // is flushed after round 1's round_started (see
+            // runRound), inside the round it precedes.
             consecutiveDraws = 0;
             matchKilledReason = null;
             for (int r = 1; r <= config.rounds(); r++) {
@@ -321,6 +329,11 @@ public final class BattleEngine {
     // ------------------------------------------------------------------
 
     private void loadRobots(List<RobotSpec> specs) throws IOException {
+        // No stale constructor output from an aborted battle
+        // sharing this guard may surface under these indices.
+        for (int i = 0; i < specs.size(); i++) {
+            outputGuard.clearBuffered(i);
+        }
         List<_RobotHostEntry> entries = new ArrayList<>();
         for (int i = 0; i < specs.size(); i++) {
             RobotSpec spec = specs.get(i);
@@ -407,6 +420,27 @@ public final class BattleEngine {
                                    long loadCpuNanos) {
     }
 
+    /**
+     * Flushes constructor/static-init output buffered by the
+     * output guard during load/reset into each robot's bounded
+     * console capture (feedback item 7). Called only once the
+     * recording can legally carry console events — after
+     * {@code round_started}, carrying load output into round 1
+     * and per-round re-instantiation output into its round — and
+     * before robot threads start, so setup lines precede run()
+     * lines. A trailing partial line is emitted as its own
+     * console event instead of merging with run() output.
+     */
+    private void flushBufferedConsole() {
+        for (RobotHost host : hosts) {
+            byte[] buffered = outputGuard.drainBuffered(host.index);
+            if (buffered.length > 0) {
+                host.consoleOut().write(buffered, 0, buffered.length);
+                host.flushConsole();
+            }
+        }
+    }
+
     /** Best available label for a spec that failed to load. */
     private static String specLabel(RobotSpec spec) {
         if (spec.name != null) {
@@ -448,6 +482,10 @@ public final class BattleEngine {
             host.queueEvent(new StatusEvent(buildRobotStatus(host)));
         }
         writeRoundStarted();
+        // Per-round constructor output buffered during reset
+        // enters the recording after round_started, before any
+        // robot thread prints from run()/handlers.
+        flushBufferedConsole();
         for (RobotHost host : hosts) {
             host.startRound();
         }

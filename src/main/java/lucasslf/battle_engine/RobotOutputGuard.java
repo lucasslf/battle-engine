@@ -1,5 +1,6 @@
 package lucasslf.battle_engine;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
@@ -37,9 +38,17 @@ import java.util.concurrent.atomic.AtomicLong;
  *       on the supervisor's stdout.</li>
  *   <li>Writes from an engine thread while it is executing one
  *       robot's load/constructor code (a {@link #context} is set)
- *       are discarded, capped: console events before
- *       {@code battle_started} would invalidate the recording, and
- *       constructor output was previously supervisor noise anyway.</li>
+ *       are buffered per robot, capped, and flushed by the engine
+ *       into that robot's console capture after
+ *       {@code round_started} (load output into round 1,
+ *       per-round re-instantiation output into its round):
+ *       console events before those markers would invalidate the
+ *       recording, but discarding
+ *       constructor/static-init output silently dropped the
+ *       debug lines agents print while setting up (feedback
+ *       item 7 — {@code robot.out} also defaults to the routing
+ *       {@code System.out} in the constructor, so both channels
+ *       land here).</li>
  *   <li>Writes from any other thread (common pool, finalizer,
  *       stray spawned threads outside a robot group) are discarded.</li>
  *   <li>The routing streams cannot be closed: {@code close()} is a
@@ -78,6 +87,14 @@ final class RobotOutputGuard implements AutoCloseable {
      */
     static final long MAX_ROUTED_BYTES_PER_ROBOT = 128L * 1024;
 
+    /**
+     * Cap on buffered constructor/static-init bytes per robot.
+     * The console capture records at most 32,768 chars per robot
+     * per battle, so buffering more than this can never surface;
+     * excess is dropped, as with routed output over its cap.
+     */
+    static final int MAX_BUFFERED_CONTEXT_BYTES = 64 * 1024;
+
     private static RobotOutputGuard installed;
     private static int references;
 
@@ -97,6 +114,9 @@ final class RobotOutputGuard implements AutoCloseable {
             new ConcurrentHashMap<>();
     /** Robot index whose code this engine thread is executing. */
     private final ThreadLocal<Integer> context = new ThreadLocal<>();
+    /** Buffered load/reset-context output, by robot index. */
+    private final Map<Integer, ByteArrayOutputStream> contextBuffers =
+            new ConcurrentHashMap<>();
 
     private RobotOutputGuard(boolean emitMarkers) {
         this.realOut = System.out;
@@ -158,6 +178,27 @@ final class RobotOutputGuard implements AutoCloseable {
 
     void unregister(RobotHost host) {
         hostsByGroup.remove(host.threadGroup, host);
+    }
+
+    /**
+     * Drops any buffered context output for {@code robotIndex}
+     * (stale bytes from an aborted battle must not surface in the
+     * next battle sharing this guard under the same index).
+     */
+    void clearBuffered(int robotIndex) {
+        contextBuffers.remove(robotIndex);
+    }
+
+    /**
+     * Returns and clears the buffered load/reset-context output
+     * for {@code robotIndex} (empty when the robot printed
+     * nothing while constructing). The engine writes the bytes
+     * into the robot's console capture once the recording can
+     * legally carry console events.
+     */
+    byte[] drainBuffered(int robotIndex) {
+        ByteArrayOutputStream buffer = contextBuffers.remove(robotIndex);
+        return buffer == null ? new byte[0] : buffer.toByteArray();
     }
 
     /**
@@ -249,8 +290,22 @@ final class RobotOutputGuard implements AutoCloseable {
             Integer contextIndex = context.get();
             if (contextIndex != null) {
                 // Engine thread inside one robot's load/constructor:
-                // discard (capped accounting only).
-                withinCap(out, contextIndex, len);
+                // buffer for the console capture (flushed after
+                // round_started), capped like all
+                // routed output. Never the real streams.
+                if (withinCap(out, contextIndex, len)) {
+                    ByteArrayOutputStream buffer = contextBuffers
+                            .computeIfAbsent(contextIndex,
+                                    key -> new ByteArrayOutputStream());
+                    synchronized (buffer) {
+                        int room = MAX_BUFFERED_CONTEXT_BYTES
+                                - buffer.size();
+                        if (room > 0) {
+                            buffer.write(bytes, off,
+                                    Math.min(len, room));
+                        }
+                    }
+                }
                 return;
             }
             if (engineThreads.contains(current)) {

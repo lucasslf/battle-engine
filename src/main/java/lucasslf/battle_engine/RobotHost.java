@@ -411,6 +411,25 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         return consoleOut;
     }
 
+    /**
+     * The console capture stream handed to the robot as
+     * {@code out}. Closing it must not silence the robot for the
+     * rest of the battle (the same stream object is re-set every
+     * round, so a plain PrintStream close dropped every later
+     * line, including later rounds — feedback item 7): close is
+     * a flush, mirroring the output guard's routing streams.
+     */
+    private static final class ConsolePrintStream extends PrintStream {
+        ConsolePrintStream(OutputStream out) {
+            super(out, true, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public void close() {
+            flush();
+        }
+    }
+
     Map<String, String> debugPropertiesSnapshot() {
         synchronized (engine.lock) {
             return new HashMap<>(debugProperties);
@@ -477,8 +496,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         this.displayName = version == null ? name : name + " " + version;
         this.version = version;
         this.robotClass = robotClass;
-        this.consoleOut = new PrintStream(
-                consoleStream, true, StandardCharsets.UTF_8);
+        this.consoleOut = new ConsolePrintStream(consoleStream);
     }
 
     /**
