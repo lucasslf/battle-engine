@@ -2131,41 +2131,67 @@ public final class BattleEngine {
             }
             // Exploding bullets stay out of "bullets" (the validator
             // reconciles that array against unmatched shots), but
-            // the replay needs them to draw the explosion.
-            sb.append("],\"explosions\":[");
+            // the replay needs them to draw the explosion. The
+            // array is omitted entirely when empty (issue #11):
+            // every consumer already treats a missing explosions
+            // array as empty (validator returns early, both
+            // visualizers default to []), so this is a schema-v2-safe
+            // size cut, unlike delta frames (see
+            // docs/recording-schema.md, "Recording size").
+            sb.append(']');
             boolean firstExplosion = true;
             for (BulletState b : bullets) {
                 if (b.active || b.explosionTurnsLeft <= 0) {
                     continue;
                 }
-                if (!firstExplosion) {
+                if (firstExplosion) {
+                    sb.append(",\"explosions\":[");
+                    firstExplosion = false;
+                } else {
                     sb.append(',');
                 }
-                firstExplosion = false;
-                appendBullet(sb, b);
+                appendBullet(sb, b, false);
                 // appendBullet closed the object; reopen by replacing
                 // its final brace with the explosion countdown.
                 sb.setLength(sb.length() - 1);
                 sb.append(",\"explosionTurnsLeft\":")
                         .append(b.explosionTurnsLeft).append('}');
             }
-            sb.append("]}");
+            if (!firstExplosion) {
+                sb.append(']');
+            }
+            sb.append('}');
             recording.writeEvent(sb.toString());
         } catch (IOException e) {
             throw new RuntimeException("recording failed", e);
         }
     }
 
+    /**
+     * One snapshot bullet/explosion object. {@code prevX}/{@code
+     * prevY} (the trail segment) are recorded only for live
+     * bullets: explosion rendering uses x/y/explosionTurnsLeft
+     * alone and the validator never reads an explosion's prev
+     * position or color, so omitting both there is schema-v2-safe
+     * (issue #11).
+     */
     private static void appendBullet(StringBuilder sb, BulletState b) {
+        appendBullet(sb, b, true);
+    }
+
+    private static void appendBullet(StringBuilder sb, BulletState b,
+                                     boolean liveBullet) {
         sb.append("{\"owner\":").append(Json.string(b.owner));
         sb.append(",\"x\":").append(Json.number(b.x));
         sb.append(",\"y\":").append(Json.number(b.y));
-        sb.append(",\"prevX\":").append(Json.number(b.prevX));
-        sb.append(",\"prevY\":").append(Json.number(b.prevY));
+        if (liveBullet) {
+            sb.append(",\"prevX\":").append(Json.number(b.prevX));
+            sb.append(",\"prevY\":").append(Json.number(b.prevY));
+        }
         sb.append(",\"heading\":")
                 .append(Json.number(Math.toDegrees(b.heading)));
         sb.append(",\"power\":").append(Json.number(b.power));
-        if (b.color != null) {
+        if (liveBullet && b.color != null) {
             sb.append(",\"color\":").append(Json.string(b.color));
         }
         sb.append('}');
