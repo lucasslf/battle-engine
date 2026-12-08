@@ -2012,6 +2012,65 @@ public final class EngineSelfTest {
                 countOccurrences(recording, "wedge-printf-7") == 3
                         && countOccurrences(recording,
                                 "wedge-append") == 3);
+        check("console: writeBytes/write bypass wedged writer",
+                countOccurrences(recording, "wedge-writebytes") == 3
+                        && countOccurrences(recording,
+                                "wedge-write") == 6);
+        // Thread-liveness: no earlier-round robot thread may
+        // survive (the dump had rounds 21-32 alive at once).
+        check("console: no earlier-round robot threads alive",
+                noWedgedRoundThreadsAlive());
+        // Parallel stress equivalent of the intermittent repro
+        // (5 battles at once, printing every round, monitors
+        // still wedged by the daemon thread above).
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(5);
+        try {
+            java.util.List<java.util.concurrent.Future<String>> runs =
+                    new java.util.ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                int n = i;
+                runs.add(pool.submit(() -> runSpecsToString(
+                        new UUID(0xbbbbbbbbbbbbbbbbL, 0xbbbbbbbbbbb6L + n),
+                        config,
+                        RobotSpec.fromClass(WedgedConsoleRobot.class),
+                        RobotSpec.fromInstance("NoOp",
+                                new NoOpRobot()))));
+            }
+            boolean allPrinted = true;
+            for (java.util.concurrent.Future<String> run : runs) {
+                String rec = run.get(60,
+                        java.util.concurrent.TimeUnit.SECONDS);
+                allPrinted &= countOccurrences(rec,
+                        "wedge-sysout-round") == 3
+                        && countOccurrences(rec,
+                                "wedge-out-round") == 3;
+            }
+            check("console: 5 parallel battles print every round",
+                    allPrinted);
+        } finally {
+            pool.shutdownNow();
+        }
+        check("console: no round threads alive after parallel run",
+                noWedgedRoundThreadsAlive());
+    }
+
+    private static boolean noWedgedRoundThreadsAlive()
+            throws Exception {
+        long deadline = System.currentTimeMillis() + 2000;
+        while (true) {
+            boolean anyAlive = Thread.getAllStackTraces().keySet()
+                    .stream().anyMatch(t -> t.isAlive()
+                            && t.getName().contains(
+                                    "WedgedConsoleRobot-round-"));
+            if (!anyAlive) {
+                return true;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                return false;
+            }
+            Thread.sleep(50);
+        }
     }
 
     /**
