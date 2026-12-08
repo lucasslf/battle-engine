@@ -109,8 +109,8 @@ final class CapturingGraphics2D extends Graphics2D {
      * to whichever robot painted first, that read as ~85-100
      * skipped turns in round 1 whenever the first
      * {@code getGraphics()}/paint call landed after the
-     * early-round CPU-budget multiplier expired (onPaint CPU is
-     * forgiven, but painting from run()/a handler is not).
+     * early-round CPU-budget multiplier expired (paint CPU is
+     * charged wherever it runs, onPaint included).
      * Warming up once per JVM at battle start — before robots
      * load, so constructor painting is covered too — moves the
      * cost off every robot's budget. Best-effort: a headless/AWT

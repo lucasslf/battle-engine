@@ -8,7 +8,7 @@ import robocode.AdvancedRobot;
 /**
  * Feedback item 6 probe: first paints well after the early-round
  * CPU-budget multiplier expires (turn 20), from run() — where
- * paint CPU is charged, unlike onPaint. In a cold JVM the
+ * paint CPU is charged (onPaint included). In a cold JVM the
  * one-time AWT/font initialization inside this first
  * getGraphics()/drawString used to cost dozens of skipped turns;
  * the engine warm-up at battle start must absorb it instead.

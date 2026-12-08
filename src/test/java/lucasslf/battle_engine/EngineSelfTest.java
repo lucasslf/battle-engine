@@ -46,6 +46,9 @@ import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
 import lucasslf.battle_engine.test.LifecycleEventsRobot;
 import lucasslf.battle_engine.test.CpuBudgetRobot;
+import lucasslf.battle_engine.test.PaintComputeRobot;
+import lucasslf.battle_engine.test.DataDirIntruderRobot;
+import lucasslf.battle_engine.test.DataDirVictimRobot;
 import lucasslf.battle_engine.test.MirrorRobot;
 import lucasslf.battle_engine.test.ThreadSpawnerRobot;
 import lucasslf.battle_engine.test.WaitScanRobot;
@@ -220,14 +223,20 @@ public final class EngineSelfTest {
                     EngineSelfTest::testWaitForTicksAndScanFlag),
             new Section("per-robot-cpu-budget",
                     EngineSelfTest::testPerRobotCpuBudget),
+            new Section("paint-cpu-charged",
+                    EngineSelfTest::testPaintCpuIsCharged),
             new Section("spawned-thread-cpu-charged",
                     EngineSelfTest::testSpawnedThreadCpuCharged),
+            new Section("pool-offload-denied",
+                    EngineSelfTest::testPoolOffloadDenied),
             new Section("same-classname-mirror",
                     EngineSelfTest::testSameClassnameMirror),
             new Section("skipped-turn-remaining-freeze",
                     EngineSelfTest::testSkippedTurnRemainingFreeze),
             new Section("data-quota-enforcement",
                     EngineSelfTest::testDataQuotaEnforcement),
+            new Section("data-directory-is-per-robot",
+                    EngineSelfTest::testDataDirectoryIsPerRobot),
             new Section("bullet-overkill-cap",
                     EngineSelfTest::testBulletOverkillCap),
             new Section("output-sabotage-routed-and-fault-attribution",
@@ -757,6 +766,22 @@ public final class EngineSelfTest {
                 recording.contains("\"prevRadarHeading\":"));
         check("recording: explosions array recorded",
                 recording.contains("\"explosions\":["));
+        // Issue #11 size cuts, schema-v2-safe: no empty explosions
+        // array, and explosion objects carry no prevX/prevY/color
+        // (no consumer reads them; live bullets still do).
+        check("recording: empty explosions array omitted",
+                !recording.contains("\"explosions\":[]"));
+        int explosionAt = recording.indexOf("\"explosions\":[{");
+        int explosionEnd = explosionAt < 0 ? -1
+                : recording.indexOf("]}", explosionAt);
+        String explosion = explosionEnd < 0 ? ""
+                : recording.substring(explosionAt, explosionEnd);
+        check("recording: explosion omits prev position",
+                explosionAt >= 0 && !explosion.contains("\"prevX\":")
+                        && explosion.contains("\"explosionTurnsLeft\":"));
+        check("recording: live bullet keeps prev position",
+                recording.contains("\"bullets\":[{\"owner\":")
+                        && recording.contains("\"prevX\":"));
         check("config: battle_started records 1000x800",
                 recording.contains("\"battlefieldWidth\":1000")
                         && recording.contains("\"battlefieldHeight\":800"));
@@ -2732,6 +2757,23 @@ public final class EngineSelfTest {
                 // factory and AWT dispatch queue.
                 "java.util.stream.StreamSupport",
                 "java.awt.EventQueue",
+                // Pool/virtual-thread offload (F6): the doors a
+                // name-pattern denylist missed, plus the rest of
+                // the executor family. Gatherer/Gatherers do not
+                // exist on JDK 21, so those two also get a direct
+                // isAllowlisted check below.
+                "java.util.concurrent.SubmissionPublisher",
+                "java.util.concurrent.StructuredTaskScope",
+                "java.util.concurrent.CompletableFuture",
+                "java.util.concurrent.CompletionStage",
+                "java.util.concurrent.ForkJoinTask",
+                "java.util.concurrent.FutureTask",
+                "java.util.concurrent.ThreadPoolExecutor",
+                "java.util.concurrent.ExecutorService",
+                "java.util.concurrent.ThreadFactory",
+                "java.util.stream.Gatherer",
+                "java.util.stream.Gatherers",
+                "java.lang.VirtualThread",
                 // Shared-JVM recon (#156).
                 "java.lang.StackWalker",
                 "lucasslf.battle_engine.BattleEngine",
@@ -2750,6 +2792,17 @@ public final class EngineSelfTest {
                 "java.util.ArrayList",
                 "java.util.HashMap",
                 "java.util.concurrent.ConcurrentHashMap",
+                // Enumerated concurrent/stream surface stays:
+                // collections, queues, synchronizers, Flow
+                // interfaces and the sequential stream API.
+                "java.util.concurrent.ConcurrentLinkedQueue",
+                "java.util.concurrent.CountDownLatch",
+                "java.util.concurrent.TimeUnit",
+                "java.util.concurrent.Flow$Publisher",
+                "java.util.concurrent.Callable",
+                "java.util.stream.Stream",
+                "java.util.stream.Collectors",
+                "java.util.stream.IntStream",
                 "java.awt.Color",
                 "java.awt.Graphics2D",
                 "java.awt.geom.Point2D",
@@ -2762,6 +2815,21 @@ public final class EngineSelfTest {
             for (String name : allowed) {
                 check("allowlist: " + name + " loads",
                         !loadClassThrows(loader, name));
+            }
+            // Explicit-allowlist semantics (F6), checked directly
+            // so JDK 24+ names are pinned even on a JDK 21 test
+            // run where they do not exist yet: a class the JDK
+            // adds to the concurrent/stream packages later is
+            // denied until admitted deliberately.
+            for (String name : new String[] {
+                    "java.util.stream.Gatherers",
+                    "java.util.stream.Gatherer",
+                    "java.util.concurrent.SubmissionPublisher",
+                    "java.util.concurrent.StructuredTaskScope",
+                    "java.util.concurrent.SomeFuturePool",
+                    "java.util.stream.SomeFutureGatherer"}) {
+                check("allowlist: " + name + " not allowlisted",
+                        !AllowlistClassLoader.isAllowlisted(name));
             }
             check("allowlist: jar resource readable",
                     loader.getResource("data.txt") != null);
@@ -3307,6 +3375,36 @@ public final class EngineSelfTest {
     }
 
     /**
+     * GHSA-48hf-mqpq-84p2: onPaint CPU is charged to the
+     * per-turn budget. A robot spinning ~40 ms in onPaint (and
+     * drawing nothing) used to get that compute free — 0 skipped
+     * turns in a 60-turn battle. Charged, it skips turns once
+     * the early-round multiplier expires, while its light
+     * opponent is never skipped.
+     */
+    private static void testPaintCpuIsCharged() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc5");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(60).build();
+        PaintComputeRobot.paintCalls = 0;
+        PaintComputeRobot.skippedTurns = 0;
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("PaintCompute", new PaintComputeRobot()),
+                RobotSpec.fromInstance("Light", new NoOpRobot()));
+        check("paint-cpu: onPaint dispatched", PaintComputeRobot.paintCalls > 0);
+        check("paint-cpu: paint spinner skips turns (skipped="
+                        + PaintComputeRobot.skippedTurns + ")",
+                PaintComputeRobot.skippedTurns > 0
+                        || recording.lines()
+                                .filter(l -> l.contains("\"skipped_turn\""))
+                                .anyMatch(l -> l.contains("\"PaintCompute\"")));
+        check("paint-cpu: light opponent never skipped",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
      * Issue #87: a spawned thread's CPU is charged to its robot.
      * The main thread parks instantly every turn; only the
      * spinning spawned thread can produce the skipped turns.
@@ -3334,6 +3432,62 @@ public final class EngineSelfTest {
                 recording.lines()
                         .filter(l -> l.contains("\"skipped_turn\""))
                         .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
+     * GHSA-97x2-pr5f-f9hp (finding F6): pool/virtual-thread
+     * offload doors are denied to a jar-loaded robot, so no work
+     * can run outside its thread group uncharged. The robot
+     * attempts a direct SubmissionPublisher reference plus
+     * runtime-assembled names (Gatherers, StructuredTaskScope,
+     * CompletableFuture, ForkJoinPool, Executors, Thread) and
+     * reports the outcome as debug properties; every door must
+     * be denied, with no robot error and no skipped turns.
+     */
+    private static void testPoolOffloadDenied() throws Exception {
+        Path jar = Files.createTempFile("pool-offload-robot-", ".jar");
+        try (JarOutputStream out = new JarOutputStream(
+                Files.newOutputStream(jar))) {
+            for (String entry : new String[] {
+                    "lucasslf/battle_engine/test/PoolOffloadRobot.class",
+                    "lucasslf/battle_engine/test/PoolOffloadAttempt.class"}) {
+                out.putNextEntry(new JarEntry(entry));
+                try (InputStream in = EngineSelfTest.class.getClassLoader()
+                        .getResourceAsStream(entry)) {
+                    in.transferTo(out);
+                }
+                out.closeEntry();
+            }
+            out.putNextEntry(new JarEntry(
+                    "lucasslf/battle_engine/test/PoolOffloadRobot.properties"));
+            out.write(("robot.classname="
+                    + "lucasslf.battle_engine.test.PoolOffloadRobot\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        try {
+            UUID battleId = UUID.fromString(
+                    "cccccccc-cccc-cccc-cccc-ccccccccccc5");
+            BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                    .maxTurnsPerRound(30).build();
+            String recording = runSpecsToString(battleId, config,
+                    RobotSpec.fromJar(jar),
+                    RobotSpec.fromInstance("Light", new NoOpRobot()));
+            check("pool-offload: every door denied",
+                    recording.contains("\"poolOffloadDenied\":"
+                            + "\"direct;"
+                            + "SubmissionPublisher;Gatherers;Gatherer;"
+                            + "StructuredTaskScope;CompletableFuture;"
+                            + "ForkJoinPool;Executors;Thread;\""));
+            check("pool-offload: nothing loaded",
+                    recording.contains("\"poolOffloadLoaded\":\"none\""));
+            check("pool-offload: no robot error",
+                    !recording.contains("\"type\":\"robot_error\""));
+            check("pool-offload: no skipped turns",
+                    !recording.contains("\"type\":\"skipped_turn\""));
+        } finally {
+            Files.deleteIfExists(jar);
+        }
     }
 
     /**
@@ -3411,6 +3565,41 @@ public final class EngineSelfTest {
         check("quota: IOException message", QuotaRobot.exception != null
                 && QuotaRobot.exception.contains("filesystem quota of: 200000"));
         check("quota: available after == 0 (got " + QuotaRobot.quotaAfter + ")", QuotaRobot.quotaAfter == 0);
+    }
+
+    /**
+     * GHSA-pf49-4j7p-xvx9: RobocodeFileOutputStream is bound to
+     * the calling robot's own data directory. An intruder
+     * deriving the victim's sibling directory must be denied
+     * (stream and writer), must not be able to rebind its
+     * registration, and must still write its own directory.
+     */
+    private static void testDataDirectoryIsPerRobot() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd5");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(30).maxTurnWaitMillis(1000).build();
+        DataDirIntruderRobot.ownWriteOk = false;
+        DataDirIntruderRobot.opponentStreamDenied = false;
+        DataDirIntruderRobot.opponentWriterDenied = false;
+        DataDirIntruderRobot.registerDenied = false;
+        DataDirVictimRobot.dataDirectory = null;
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Intruder", new DataDirIntruderRobot()),
+                RobotSpec.fromInstance("Victim", new DataDirVictimRobot()));
+        check("data-dir: own directory write still works",
+                DataDirIntruderRobot.ownWriteOk);
+        check("data-dir: opponent stream write denied",
+                DataDirIntruderRobot.opponentStreamDenied);
+        check("data-dir: opponent writer write denied",
+                DataDirIntruderRobot.opponentWriterDenied);
+        check("data-dir: robot cannot rebind registration",
+                DataDirIntruderRobot.registerDenied);
+        check("data-dir: no pwned file in victim directory",
+                DataDirVictimRobot.dataDirectory != null
+                        && !Files.exists(Path.of(
+                                DataDirVictimRobot.dataDirectory, "pwned.bin"))
+                        && !Files.exists(Path.of(
+                                DataDirVictimRobot.dataDirectory, "pwned.txt")));
     }
 
     /** Pass 5 (OverkillProbe): bullet credit caps at victim energy. */
