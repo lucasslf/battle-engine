@@ -552,6 +552,22 @@ public final class EngineSelfTest {
                 recording.contains("\"prevRadarHeading\":"));
         check("recording: explosions array recorded",
                 recording.contains("\"explosions\":["));
+        // Issue #11 size cuts, schema-v2-safe: no empty explosions
+        // array, and explosion objects carry no prevX/prevY/color
+        // (no consumer reads them; live bullets still do).
+        check("recording: empty explosions array omitted",
+                !recording.contains("\"explosions\":[]"));
+        int explosionAt = recording.indexOf("\"explosions\":[{");
+        int explosionEnd = explosionAt < 0 ? -1
+                : recording.indexOf("]}", explosionAt);
+        String explosion = explosionEnd < 0 ? ""
+                : recording.substring(explosionAt, explosionEnd);
+        check("recording: explosion omits prev position",
+                explosionAt >= 0 && !explosion.contains("\"prevX\":")
+                        && explosion.contains("\"explosionTurnsLeft\":"));
+        check("recording: live bullet keeps prev position",
+                recording.contains("\"bullets\":[{\"owner\":")
+                        && recording.contains("\"prevX\":"));
         check("config: battle_started records 1000x800",
                 recording.contains("\"battlefieldWidth\":1000")
                         && recording.contains("\"battlefieldHeight\":800"));

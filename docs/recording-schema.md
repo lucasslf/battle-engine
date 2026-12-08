@@ -76,6 +76,56 @@ and enforces every bound above. Future extensions bump
 `schemaVersion` and extend the validator whitelist in the same
 change.
 
+## Recording size (issue #11)
+
+A turn snapshot is full state every turn (~0.6–0.9 KB raw for two
+robots with colors and a bullet), and scan events are a large
+share of the rest, so a 35-round battle is tens of MB raw.
+Recordings are stored gzipped, which already collapses the
+repeated keys, `battleId`, robot names and unchanged colors;
+the remaining bytes are mostly the numeric state itself.
+
+Schema-v2-safe cuts shipped with issue #11 (every current
+consumer — championship validator, championship visualizer,
+engine viewer, `RecordingReader` — already treats these as
+optional, verified against their code):
+
+- `explosions` is omitted when empty instead of `"explosions":[]`.
+- Explosion objects omit `prevX`/`prevY`/`color`; rendering uses
+  `x`/`y`/`explosionTurnsLeft` and the validator never reads the
+  rest. Live bullets keep all three (trail + color).
+
+Everything bigger needs schema v3, because the current
+consumers require or render from the full frame: the validator
+requires `battleId` on every event, every robot field except
+`prevRadarHeading`/`colors`, and the `bullets` array, and
+rejects `schemaVersion` > 2; both visualizers draw scan arcs
+from `prevRadarHeading`, bullet trails from `prevX`/`prevY`,
+and robot colors from each frame's `colors` (omitting an
+unchanged value would silently drop the arc/trail or recolor
+the robot, not just shrink the file). Per the decision above,
+v3 must land together with the validator whitelist, so the
+engine does not emit it yet. The planned v3, in one coordinated
+change across engine + championship:
+
+- Drop per-event `battleId` (kept on `battle_started`/
+  `battle_ended`); the recording is one battle by construction.
+- Delta turn frames: only changed robot fields, `colors` only
+  on change, `prevRadarHeading` derived from the previous
+  frame's `radarHeading`, bullet `prevX`/`prevY` derived from
+  the bullet's previous position. First frame of each round is
+  a full keyframe.
+- Consumer follow-up before any engine pin bump: validator
+  accepts v3 and reconstructs full frames before its existing
+  checks; replay endpoint expands deltas to full frames so the
+  web visualizer is unchanged; engine viewer and
+  `RecordingReader` expand deltas on ingest; golden recordings
+  for v2 (must keep replaying) and v3.
+
+Until then, do not omit required fields or emit v3 from the
+engine alone: current validators would reject the recording
+and current visualizers would lose arcs, trails and colors.
+
 ## Capture access (issue #153)
 
 Console, paint, debug properties, and `robot_error`
