@@ -46,6 +46,9 @@ import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
 import lucasslf.battle_engine.test.LifecycleEventsRobot;
 import lucasslf.battle_engine.test.CpuBudgetRobot;
+import lucasslf.battle_engine.test.PaintComputeRobot;
+import lucasslf.battle_engine.test.DataDirIntruderRobot;
+import lucasslf.battle_engine.test.DataDirVictimRobot;
 import lucasslf.battle_engine.test.MirrorRobot;
 import lucasslf.battle_engine.test.ThreadSpawnerRobot;
 import lucasslf.battle_engine.test.WaitScanRobot;
@@ -143,11 +146,13 @@ public final class EngineSelfTest {
         testLifecycleEventsAndFireSemantics();
         testWaitForTicksAndScanFlag();
         testPerRobotCpuBudget();
+        testPaintCpuIsCharged();
         testSpawnedThreadCpuCharged();
         testPoolOffloadDenied();
         testSameClassnameMirror();
         testSkippedTurnRemainingFreeze();
         testDataQuotaEnforcement();
+        testDataDirectoryIsPerRobot();
         testBulletOverkillCap();
         testOutputSabotageRoutedAndFaultAttribution();
         testEngineResiduals156();
@@ -548,6 +553,22 @@ public final class EngineSelfTest {
                 recording.contains("\"prevRadarHeading\":"));
         check("recording: explosions array recorded",
                 recording.contains("\"explosions\":["));
+        // Issue #11 size cuts, schema-v2-safe: no empty explosions
+        // array, and explosion objects carry no prevX/prevY/color
+        // (no consumer reads them; live bullets still do).
+        check("recording: empty explosions array omitted",
+                !recording.contains("\"explosions\":[]"));
+        int explosionAt = recording.indexOf("\"explosions\":[{");
+        int explosionEnd = explosionAt < 0 ? -1
+                : recording.indexOf("]}", explosionAt);
+        String explosion = explosionEnd < 0 ? ""
+                : recording.substring(explosionAt, explosionEnd);
+        check("recording: explosion omits prev position",
+                explosionAt >= 0 && !explosion.contains("\"prevX\":")
+                        && explosion.contains("\"explosionTurnsLeft\":"));
+        check("recording: live bullet keeps prev position",
+                recording.contains("\"bullets\":[{\"owner\":")
+                        && recording.contains("\"prevX\":"));
         check("config: battle_started records 1000x800",
                 recording.contains("\"battlefieldWidth\":1000")
                         && recording.contains("\"battlefieldHeight\":800"));
@@ -3141,6 +3162,36 @@ public final class EngineSelfTest {
     }
 
     /**
+     * GHSA-48hf-mqpq-84p2: onPaint CPU is charged to the
+     * per-turn budget. A robot spinning ~40 ms in onPaint (and
+     * drawing nothing) used to get that compute free — 0 skipped
+     * turns in a 60-turn battle. Charged, it skips turns once
+     * the early-round multiplier expires, while its light
+     * opponent is never skipped.
+     */
+    private static void testPaintCpuIsCharged() throws Exception {
+        UUID battleId = UUID.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc5");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(60).build();
+        PaintComputeRobot.paintCalls = 0;
+        PaintComputeRobot.skippedTurns = 0;
+        String recording = runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("PaintCompute", new PaintComputeRobot()),
+                RobotSpec.fromInstance("Light", new NoOpRobot()));
+        check("paint-cpu: onPaint dispatched", PaintComputeRobot.paintCalls > 0);
+        check("paint-cpu: paint spinner skips turns (skipped="
+                        + PaintComputeRobot.skippedTurns + ")",
+                PaintComputeRobot.skippedTurns > 0
+                        || recording.lines()
+                                .filter(l -> l.contains("\"skipped_turn\""))
+                                .anyMatch(l -> l.contains("\"PaintCompute\"")));
+        check("paint-cpu: light opponent never skipped",
+                recording.lines()
+                        .filter(l -> l.contains("\"skipped_turn\""))
+                        .noneMatch(l -> l.contains("\"Light\"")));
+    }
+
+    /**
      * Issue #87: a spawned thread's CPU is charged to its robot.
      * The main thread parks instantly every turn; only the
      * spinning spawned thread can produce the skipped turns.
@@ -3301,6 +3352,41 @@ public final class EngineSelfTest {
         check("quota: IOException message", QuotaRobot.exception != null
                 && QuotaRobot.exception.contains("filesystem quota of: 200000"));
         check("quota: available after == 0 (got " + QuotaRobot.quotaAfter + ")", QuotaRobot.quotaAfter == 0);
+    }
+
+    /**
+     * GHSA-pf49-4j7p-xvx9: RobocodeFileOutputStream is bound to
+     * the calling robot's own data directory. An intruder
+     * deriving the victim's sibling directory must be denied
+     * (stream and writer), must not be able to rebind its
+     * registration, and must still write its own directory.
+     */
+    private static void testDataDirectoryIsPerRobot() throws Exception {
+        UUID battleId = UUID.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd5");
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(1)
+                .maxTurnsPerRound(30).maxTurnWaitMillis(1000).build();
+        DataDirIntruderRobot.ownWriteOk = false;
+        DataDirIntruderRobot.opponentStreamDenied = false;
+        DataDirIntruderRobot.opponentWriterDenied = false;
+        DataDirIntruderRobot.registerDenied = false;
+        DataDirVictimRobot.dataDirectory = null;
+        runSpecsToString(battleId, config,
+                RobotSpec.fromInstance("Intruder", new DataDirIntruderRobot()),
+                RobotSpec.fromInstance("Victim", new DataDirVictimRobot()));
+        check("data-dir: own directory write still works",
+                DataDirIntruderRobot.ownWriteOk);
+        check("data-dir: opponent stream write denied",
+                DataDirIntruderRobot.opponentStreamDenied);
+        check("data-dir: opponent writer write denied",
+                DataDirIntruderRobot.opponentWriterDenied);
+        check("data-dir: robot cannot rebind registration",
+                DataDirIntruderRobot.registerDenied);
+        check("data-dir: no pwned file in victim directory",
+                DataDirVictimRobot.dataDirectory != null
+                        && !Files.exists(Path.of(
+                                DataDirVictimRobot.dataDirectory, "pwned.bin"))
+                        && !Files.exists(Path.of(
+                                DataDirVictimRobot.dataDirectory, "pwned.txt")));
     }
 
     /** Pass 5 (OverkillProbe): bullet credit caps at victim energy. */
