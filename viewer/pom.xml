@@ -15,7 +15,7 @@
 
     <groupId>lucasslf</groupId>
     <artifactId>battle-viewer</artifactId>
-    <version>1.1.2</version>
+    <version>1.2.0</version>
     <packaging>jar</packaging>
     <name>Battle Viewer</name>
     <description>Local battle visualizer and runner: watch live battles, replay recordings, debug paint/console.</description>
@@ -27,7 +27,7 @@
         <maven.compiler.release>21</maven.compiler.release>
         <!-- Lockstep with the viewer version; the BattleControl
              pacing hook the viewer needs ships in engine 1.1.0. -->
-        <battle-engine.version>1.1.2</battle-engine.version>
+        <battle-engine.version>1.2.0</battle-engine.version>
     </properties>
 
     <dependencies>
