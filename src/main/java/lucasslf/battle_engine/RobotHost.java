@@ -290,8 +290,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     private volatile boolean runStarted;
     /** True while onPaint is executing on the robot thread. */
     private volatile boolean inPaint;
-    private volatile long paintStartCpuNanos = -1;
-    private volatile long paintCpuNanosInPhase;
     private final PrintStream consoleOut;
 
     /**
@@ -475,16 +473,19 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         long roundTurn = engine.round * 1_000_000L + engine.turn;
         // F7: never dispatch onPaint before run() starts (state
         // initialized in run() does not exist yet, and a throw
-        // there must not disable painting), and paint CPU is not
-        // charged to the per-turn budget (old Robocode painted
-        // GUI-side). Gameplay API calls from onPaint are no-ops
-        // via the inPaint guard on the peer mutators.
+        // there must not disable painting). Gameplay API calls
+        // from onPaint are no-ops via the inPaint guard on the
+        // peer mutators, but paint CPU is charged to the
+        // per-turn budget like run()/handler CPU (GHSA-48hf-
+        // mqpq-84p2): exempting it gave a robot ~16x the budget
+        // of free computation per turn inside onPaint. The
+        // one-time AWT/font warm-up at battle start keeps legit
+        // first painters from paying subsystem init.
         if (hasStatus && runStarted && !paintDisabled
                 && !paintBuffer.exhausted()
                 && roundTurn != lastPaintRoundTurn) {
             lastPaintRoundTurn = roundTurn;
             inPaint = true;
-            paintStartCpuNanos = currentThreadCpuNanos();
             try {
                 if (robot instanceof robocode.robotinterfaces.IPaintEvents painter) {
                     painter.onPaint(new CapturingGraphics2D(paintBuffer));
@@ -493,11 +494,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                 paintDisabled = true;
                 engine.recordRobotError(this, t);
             } finally {
-                long end = currentThreadCpuNanos();
-                if (paintStartCpuNanos >= 0 && end >= paintStartCpuNanos) {
-                    paintCpuNanosInPhase += end - paintStartCpuNanos;
-                }
-                paintStartCpuNanos = -1;
                 inPaint = false;
             }
         }
@@ -866,7 +862,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
             cpuPhaseStartCpuNanos = now < 0 ? now
                     : now - pendingCpuDebtNanos;
             pendingCpuDebtNanos = 0;
-            paintCpuNanosInPhase = 0;
         }
     }
 
@@ -910,17 +905,10 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         if (now < 0) {
             return false;
         }
-        long paintCpu = paintCpuNanosInPhase;
-        if (inPaint && paintStartCpuNanos >= 0) {
-            // Paint in progress right now is not budgeted either;
-            // the wall-clock safety bound still caps a hung paint.
-            long robotThreadCpu = thread == null ? -1
-                    : THREAD_MX.getThreadCpuTime(thread.getId());
-            if (robotThreadCpu >= paintStartCpuNanos) {
-                paintCpu += robotThreadCpu - paintStartCpuNanos;
-            }
-        }
-        return now - cpuPhaseStartCpuNanos - paintCpu > budgetNanos;
+        // No paint exemption (GHSA-48hf-mqpq-84p2): onPaint runs
+        // on this robot's thread, so its CPU is in the thread
+        // group total and counts against the budget.
+        return now - cpuPhaseStartCpuNanos > budgetNanos;
     }
 
     /** Robot thread state, for the sleeping/blocked check. */
@@ -2020,7 +2008,8 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
                     "battle-engine" + File.separator + engine.battleId + File.separator + identity);
             dir.mkdirs();
             dataDirectory = dir;
-            robocode.RobocodeFileOutputStream.registerDataDirectory(dir);
+            robocode.RobocodeFileOutputStream.registerDataDirectory(
+                    dir, threadGroup);
         }
         return dataDirectory;
     }

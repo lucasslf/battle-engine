@@ -39,8 +39,8 @@ carries `type` and `battleId`; round-scoped events also carry
     before `run()` starts) and from `getGraphics()` calls in
     handlers. Paint is per-turn: the replay shows exactly the
     frame's paint, merged across dispatch batches. `onPaint` CPU
-    is not charged to the per-turn budget, and gameplay API calls
-    from `onPaint` (fire/move/turn/execute/…) are no-ops.
+    is charged to the per-turn budget like handler CPU, and
+    gameplay API calls from `onPaint` (fire/move/turn/execute/…) are no-ops.
     Ops are JSON objects
     (`line`, `rect`, `oval`, `arc`, `polygon`, `polyline`,
     `text`) in battlefield coordinates (origin bottom-left, y up,
