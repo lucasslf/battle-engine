@@ -25,28 +25,28 @@ You need Java 21 or newer:
 java -version
 ```
 
-Download `battle-viewer-1.1.2.jar` and
-`battle-viewer-1.1.2.jar.sha256` from the v1.1.2 GitHub Release.
-Engine and viewer version in lockstep — the 1.1.2 viewer bundles
-the 1.1.2 engine, so you do not need the engine jar beside it, and
+Download `battle-viewer-1.2.0.jar` and
+`battle-viewer-1.2.0.jar.sha256` from the v1.2.0 GitHub Release.
+Engine and viewer version in lockstep — the 1.2.0 viewer bundles
+the 1.2.0 engine, so you do not need the engine jar beside it, and
 you should not mix versions.
 
 Verify the checksum before running the jar:
 
 ```sh
 # macOS / Linux
-shasum -a 256 -c battle-viewer-1.1.2.jar.sha256   # or: sha256sum -c ...
+shasum -a 256 -c battle-viewer-1.2.0.jar.sha256   # or: sha256sum -c ...
 ```
 
 ```powershell
 # Windows (PowerShell): compare with the value in the .sha256 file
-Get-FileHash battle-viewer-1.1.2.jar -Algorithm SHA256
+Get-FileHash battle-viewer-1.2.0.jar -Algorithm SHA256
 ```
 
 Then run it:
 
 ```sh
-java -jar battle-viewer-1.1.2.jar
+java -jar battle-viewer-1.2.0.jar
 ```
 
 That starts a small local server bound to `127.0.0.1` only and
