@@ -14,6 +14,20 @@ public interface RecordingWriter extends AutoCloseable {
     /** Write one event (a JSON object, no trailing newline needed). */
     void writeEvent(String json) throws IOException;
 
+    /**
+     * Best-effort write for console events, which are emitted
+     * from robot threads mid-print: returns false (dropping the
+     * event) instead of blocking when the writer is contended,
+     * so a wedged writer can never stall a printing robot or
+     * lock console routing for later rounds. The default falls
+     * back to {@link #writeEvent}; writers with an internal lock
+     * override with a try-lock.
+     */
+    default boolean tryWriteEvent(String json) throws IOException {
+        writeEvent(json);
+        return true;
+    }
+
     @Override
     void close() throws IOException;
 }
