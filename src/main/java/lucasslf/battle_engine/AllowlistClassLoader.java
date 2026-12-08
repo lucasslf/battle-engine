@@ -24,7 +24,15 @@ import java.util.Set;
  *       legitimately needs (collections, math, geometry, painting,
  *       in-memory streams, the legacy data-file classes the admin
  *       waiver admits), with the dangerous classes inside those
- *       packages named and denied.</li>
+ *       packages named and denied. The concurrency and stream
+ *       packages are enumerated class by class, never wholesale:
+ *       a name-pattern denylist there missed
+ *       {@code SubmissionPublisher} (common-pool work outside the
+ *       robot thread group, uncharged on JDK 25),
+ *       {@code StructuredTaskScope} (virtual threads) and
+ *       {@code Gatherers.mapConcurrent} (JDK 24+, virtual
+ *       threads), and any future JDK addition to those packages
+ *       must be admitted deliberately, not by default.</li>
  * </ul>
  *
  * Everything else — {@code java.net}, {@code javax.script},
@@ -63,7 +71,10 @@ final class AllowlistClassLoader extends URLClassLoader {
             "java.util",
             "java.util.function",
             "java.util.regex",
-            "java.util.stream",
+            // java.util.stream and java.util.concurrent are NOT
+            // wholesale: see the enumerated classes below. The
+            // atomic/locks subpackages only hold synchronizers and
+            // atomic variables — nothing that starts a thread.
             "java.util.concurrent.atomic",
             "java.util.concurrent.locks",
             "java.nio",
@@ -109,6 +120,71 @@ final class AllowlistClassLoader extends URLClassLoader {
             "java.util.logging.Logger",
             "java.util.logging.Level",
             "java.util.logging.LogRecord",
+            // java.util.concurrent, class by class: concurrent
+            // collections, queues, synchronizers and plain value /
+            // exception types. Everything that starts work on
+            // another thread is absent and therefore denied —
+            // the Executor family, ForkJoinPool/commonPool,
+            // CompletableFuture, FutureTask/RecursiveTask,
+            // SubmissionPublisher (its default executor is the
+            // ForkJoin common pool), StructuredTaskScope (virtual
+            // threads), ThreadFactory and the executor-service
+            // interfaces. Inner classes count via their outer
+            // class (Flow$Publisher, ConcurrentHashMap$KeySetView).
+            // Method-level common-pool doors on allowed classes
+            // (Stream.parallel, Collection.parallelStream,
+            // Arrays.parallel*, ConcurrentHashMap bulk ops) cannot
+            // be closed by a classloader; the upload scanner
+            // member-denies them and the sandbox runs the common
+            // pool at parallelism 1.
+            "java.util.concurrent.ArrayBlockingQueue",
+            "java.util.concurrent.BlockingDeque",
+            "java.util.concurrent.BlockingQueue",
+            "java.util.concurrent.BrokenBarrierException",
+            "java.util.concurrent.Callable",
+            "java.util.concurrent.CancellationException",
+            "java.util.concurrent.CompletionException",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ConcurrentLinkedDeque",
+            "java.util.concurrent.ConcurrentLinkedQueue",
+            "java.util.concurrent.ConcurrentMap",
+            "java.util.concurrent.ConcurrentNavigableMap",
+            "java.util.concurrent.ConcurrentSkipListMap",
+            "java.util.concurrent.ConcurrentSkipListSet",
+            "java.util.concurrent.CopyOnWriteArrayList",
+            "java.util.concurrent.CopyOnWriteArraySet",
+            "java.util.concurrent.CountDownLatch",
+            "java.util.concurrent.CyclicBarrier",
+            "java.util.concurrent.DelayQueue",
+            "java.util.concurrent.Delayed",
+            "java.util.concurrent.Exchanger",
+            "java.util.concurrent.ExecutionException",
+            "java.util.concurrent.Flow",
+            "java.util.concurrent.Future",
+            "java.util.concurrent.LinkedBlockingDeque",
+            "java.util.concurrent.LinkedBlockingQueue",
+            "java.util.concurrent.LinkedTransferQueue",
+            "java.util.concurrent.Phaser",
+            "java.util.concurrent.PriorityBlockingQueue",
+            "java.util.concurrent.RejectedExecutionException",
+            "java.util.concurrent.Semaphore",
+            "java.util.concurrent.SynchronousQueue",
+            "java.util.concurrent.ThreadLocalRandom",
+            "java.util.concurrent.TimeUnit",
+            "java.util.concurrent.TimeoutException",
+            "java.util.concurrent.TransferQueue",
+            // java.util.stream, class by class: the sequential
+            // stream API. StreamSupport (parallel-flag factories),
+            // Gatherer/Gatherers (JDK 24+; mapConcurrent runs on
+            // virtual threads outside the robot thread group) and
+            // any future addition stay denied.
+            "java.util.stream.BaseStream",
+            "java.util.stream.Collector",
+            "java.util.stream.Collectors",
+            "java.util.stream.DoubleStream",
+            "java.util.stream.IntStream",
+            "java.util.stream.LongStream",
+            "java.util.stream.Stream",
             // java.io: in-memory/wrapping streams, plus the legacy
             // data-file classes the admin-import waiver admits
             // (waived bots are live in the ladder; the scanner is
@@ -196,8 +272,16 @@ final class AllowlistClassLoader extends URLClassLoader {
      */
     private static final Set<String> DENIED_CLASSES = Set.of(
             // Threads, processes, classloading, native code.
+            // Thread covers Thread.ofVirtual/ofPlatform/
+            // startVirtualThread and Thread$Builder (inner classes
+            // count via the outer class); the package-private
+            // virtual-thread machinery is named too so it cannot
+            // even be resolved by name.
             "java.lang.Thread",
             "java.lang.ThreadGroup",
+            "java.lang.VirtualThread",
+            "java.lang.BaseVirtualThread",
+            "java.lang.ThreadBuilders",
             "java.lang.Process",
             "java.lang.ProcessBuilder",
             "java.lang.ProcessHandle",
@@ -217,11 +301,23 @@ final class AllowlistClassLoader extends URLClassLoader {
             // pool; EventQueue.invokeLater runs on the AWT
             // dispatch thread — both escape the robot thread-group
             // CPU accounting (issue #148; scanner mirrors this).
+            // The pool/virtual-thread doors below are already
+            // denied by omission from the enumerated concurrent /
+            // stream classes; they are named here too so re-adding
+            // either package wholesale cannot silently reopen
+            // them (GHSA-97x2-pr5f-f9hp, finding F6).
             "java.util.ServiceLoader",
             "java.util.Formatter",
             "java.util.Timer",
             "java.util.TimerTask",
             "java.util.stream.StreamSupport",
+            "java.util.stream.Gatherer",
+            "java.util.stream.Gatherers",
+            "java.util.concurrent.SubmissionPublisher",
+            "java.util.concurrent.StructuredTaskScope",
+            "java.util.concurrent.CompletableFuture",
+            "java.util.concurrent.ForkJoinPool",
+            "java.util.concurrent.Executors",
             "java.awt.EventQueue",
             "java.util.ResourceBundle",
             "java.util.PropertyResourceBundle",
@@ -305,19 +401,11 @@ final class AllowlistClassLoader extends URLClassLoader {
             return false;
         }
         String pkg = name.substring(0, dot);
-        if (pkg.equals("java.util.concurrent")) {
-            // Collections, queues and synchronizers stay; anything
-            // that starts work on another thread goes (mirrors the
-            // scanner's family rule).
-            String simple = base.substring(dot + 1);
-            return !(simple.contains("Executor")
-                    || simple.startsWith("ForkJoin")
-                    || simple.equals("CompletableFuture")
-                    || simple.equals("FutureTask")
-                    || simple.equals("RecursiveTask")
-                    || simple.equals("RecursiveAction")
-                    || simple.equals("CountedCompleter"));
-        }
+        // No java.util.concurrent / java.util.stream package rule:
+        // those packages are admitted only through the enumerated
+        // ALLOWED_CLASSES above, so a class the JDK adds later
+        // (Gatherers in 24, whatever comes next) is denied until
+        // someone admits it deliberately.
         return ALLOWED_PACKAGES.contains(pkg);
     }
 
