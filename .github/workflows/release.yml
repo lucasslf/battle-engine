@@ -3,13 +3,37 @@ on:
   push:
     tags: ['v*.*.*']
 permissions:
-  contents: write
+  contents: read
 jobs:
   release:
     runs-on: ubuntu-latest
+    # A green release takes ~1 minute; a hung self-test must not
+    # burn the 6-hour default while holding write permissions.
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # For actions/attest-build-provenance (OIDC + attestation store).
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      # Actions are SHA-pinned (Dependabot bumps the pins weekly);
+      # the trailing comment records which release each SHA is.
+      # Full history so the tag-on-master ancestry check below works.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # Only commits that reached master may be released: a tag on
+      # any other commit (side branch, unmerged PR head) fails here
+      # instead of publishing jars nobody reviewed on master.
+      - name: Verify tagged commit is on master
+        run: |
+          git fetch --no-tags origin master
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "tagged commit $GITHUB_SHA is not on master; refusing to release" >&2
+            exit 1
+          fi
+          echo "tagged commit $GITHUB_SHA is on master"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
@@ -19,60 +43,36 @@ jobs:
           pom_version=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
           echo "tag=$version pom=$pom_version"
           test "$version" = "$pom_version"
-      # Engine and viewer version in lockstep from 1.1.0: a release at
-      # or after 1.1.0 must publish both jars, so a missing viewer/
-      # fails the release instead of silently shipping engine-only.
-      # Older tags (1.0.x) predate the viewer and stay engine-only.
-      - name: Verify viewer present for releases >= 1.1.0
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          major="${version%%.*}"
-          rest="${version#*.}"
-          minor="${rest%%.*}"
-          if [ "$major" -gt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -ge 1 ]; }; then
-            if [ ! -f viewer/build.sh ] && [ ! -f viewer/pom.xml ]; then
-              echo "release $version requires viewer/ (engine+viewer lockstep from 1.1.0), but viewer/ is missing" >&2
-              exit 1
-            fi
-            echo "viewer/ present for release $version"
-          else
-            echo "release $version predates the viewer; engine-only is allowed"
-          fi
       - name: Compile and self-test
         run: sh build.sh
-      - name: Viewer smoke test (when viewer/ is present)
-        run: |
-          if [ -f viewer/build.sh ]; then
-            sh viewer/build.sh
-          else
-            echo "viewer/build.sh not present; skipping viewer smoke test"
-          fi
+      # Engine and viewer version in lockstep (since 1.1.0): every
+      # release publishes both jars. The viewer steps are
+      # unconditional, so a missing viewer/ fails the release
+      # instead of silently shipping engine-only.
+      - name: Viewer smoke test
+        run: sh viewer/build.sh
       - name: Build jars and checksums
         run: |
           version="${GITHUB_REF_NAME#v}"
           mkdir -p release-assets
           mvn -B package -DskipTests
           cp "target/battle-engine-${version}.jar" release-assets/
-          if [ -f viewer/pom.xml ]; then
-            # Install the engine first: the viewer depends on the
-            # same-repo battle-engine artifact, which is not on
-            # Maven Central.
-            mvn -B install -DskipTests
-            mvn -B -f viewer/pom.xml package -DskipTests
+          # Install the engine first: the viewer depends on the
+          # same-repo battle-engine artifact, which is not on
+          # Maven Central.
+          mvn -B install -DskipTests
+          mvn -B -f viewer/pom.xml package -DskipTests
+          jar=$(find viewer -name 'battle-viewer*.jar' \
+            ! -name 'original-*' ! -name '*-sources.jar' \
+            ! -name '*-javadoc.jar' \
+            ! -name '*-tests.jar' | sort | head -n 1)
+          if [ -z "$jar" ]; then
+            echo "no battle-viewer fat jar was packaged" >&2
+            exit 1
           fi
-          if [ -f viewer/build.sh ] || [ -f viewer/pom.xml ]; then
-            jar=$(find viewer -name 'battle-viewer*.jar' \
-              ! -name 'original-*' ! -name '*-sources.jar' \
-              ! -name '*-javadoc.jar' \
-              ! -name '*-tests.jar' | sort | head -n 1)
-            if [ -z "$jar" ]; then
-              echo "viewer/ is present but no battle-viewer fat jar was packaged" >&2
-              exit 1
-            fi
-            echo "viewer fat jar: $jar"
-            unzip -p "$jar" META-INF/MANIFEST.MF | grep -i '^Main-Class:'
-            cp "$jar" "release-assets/battle-viewer-${version}.jar"
-          fi
+          echo "viewer fat jar: $jar"
+          unzip -p "$jar" META-INF/MANIFEST.MF | grep -i '^Main-Class:'
+          cp "$jar" "release-assets/battle-viewer-${version}.jar"
           cd release-assets
           for jar in *.jar; do
             sha256sum "$jar" > "${jar}.sha256"
@@ -81,33 +81,28 @@ jobs:
           ls -l
       # After the build step, so the engine artifact is installed in
       # the local Maven repo and the viewer model resolves cleanly.
-      - name: Verify viewer version lockstep (when viewer/ is present)
+      - name: Verify viewer version lockstep
         run: |
-          if [ -f viewer/pom.xml ]; then
-            version="${GITHUB_REF_NAME#v}"
-            viewer_version=$(mvn -B -q -f viewer/pom.xml help:evaluate -Dexpression=project.version -DforceStdout)
-            echo "tag=$version viewer=$viewer_version"
-            test "$version" = "$viewer_version"
-          else
-            echo "viewer/pom.xml not present; skipping lockstep check"
-          fi
+          version="${GITHUB_REF_NAME#v}"
+          viewer_version=$(mvn -B -q -f viewer/pom.xml help:evaluate -Dexpression=project.version -DforceStdout)
+          echo "tag=$version viewer=$viewer_version"
+          test "$version" = "$viewer_version"
+      # Signed build provenance for both jars, so consumers can do
+      # more than trust the checksum file built by the same job:
+      #   gh attestation verify <jar> --repo lucasslf/battle-engine
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'release-assets/*.jar'
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          set -- \
+          gh release create "$GITHUB_REF_NAME" \
             "release-assets/battle-engine-${version}.jar" \
-            "release-assets/battle-engine-${version}.jar.sha256"
-          title="battle-engine ${version}"
-          notes="Standalone zero-dependency battle engine jar. Consumers pin this exact version and verify the SHA-256 checksum."
-          if [ -f "release-assets/battle-viewer-${version}.jar" ]; then
-            set -- "$@" \
-              "release-assets/battle-viewer-${version}.jar" \
-              "release-assets/battle-viewer-${version}.jar.sha256"
-            title="battle-engine + battle-viewer ${version}"
-            notes="Standalone zero-dependency battle engine jar, plus the battle-viewer local visualizer fat jar (java -jar battle-viewer-${version}.jar). Engine and viewer version in lockstep; pin this exact version and verify the SHA-256 checksums."
-          fi
-          gh release create "$GITHUB_REF_NAME" "$@" \
-            --title "$title" \
-            --notes "$notes"
+            "release-assets/battle-engine-${version}.jar.sha256" \
+            "release-assets/battle-viewer-${version}.jar" \
+            "release-assets/battle-viewer-${version}.jar.sha256" \
+            --title "battle-engine + battle-viewer ${version}" \
+            --notes "Standalone zero-dependency battle engine jar, plus the battle-viewer local visualizer fat jar (java -jar battle-viewer-${version}.jar). Engine and viewer version in lockstep; pin this exact version, verify the SHA-256 checksums, and verify build provenance with: gh attestation verify <jar> --repo lucasslf/battle-engine"

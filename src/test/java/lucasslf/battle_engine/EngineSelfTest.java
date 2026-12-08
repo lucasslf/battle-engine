@@ -84,85 +84,298 @@ public final class EngineSelfTest {
     private EngineSelfTest() {
     }
 
+    /** One named self-test section (a former test* method). */
+    private interface SectionBody {
+        void run() throws Exception;
+    }
+
+    private record Section(String name, SectionBody body) {
+    }
+
+    /**
+     * Per-section watchdog budget. Sections normally take seconds;
+     * this only fires on a hang, so it is deliberately generous for
+     * slow CI machines while still failing far inside the CI job
+     * timeout instead of stalling the whole suite.
+     */
+    private static final long DEFAULT_TIMEOUT_MILLIS = 180_000;
+
+    private static final List<Section> SECTIONS = List.of(
+            new Section("no-op-battle-draws-all-rounds",
+                    EngineSelfTest::testNoOpBattleDrawsAllRounds),
+            new Section("determinism",
+                    EngineSelfTest::testDeterminism),
+            new Section("battle-control-determinism-and-abort",
+                    EngineSelfTest::testBattleControlDeterminismAndAbort),
+            new Section("seed-secrecy-and-freshness",
+                    EngineSelfTest::testSeedSecrecyAndFreshness),
+            new Section("non-default-config",
+                    EngineSelfTest::testNonDefaultConfig),
+            new Section("shooting",
+                    EngineSelfTest::testShooting),
+            new Section("mover-moves",
+                    EngineSelfTest::testMoverMoves),
+            new Section("back-move-completes",
+                    EngineSelfTest::testBackMoveCompletes),
+            new Section("scan-triggered-fire-uses-scan-heading",
+                    EngineSelfTest::testScanTriggeredFireUsesScanHeading),
+            new Section("inactivity-drain",
+                    EngineSelfTest::testInactivityDrain),
+            new Section("shared-inactivity-counter",
+                    EngineSelfTest::testSharedInactivityCounter),
+            new Section("ram-damage-resets-inactivity",
+                    EngineSelfTest::testRamDamageResetsInactivity),
+            new Section("active-robot-not-flagged",
+                    EngineSelfTest::testActiveRobotNotFlagged),
+            new Section("inconclusive-battle-kill",
+                    EngineSelfTest::testInconclusiveBattleKill),
+            new Section("movement-physics-units",
+                    EngineSelfTest::testMovementPhysicsUnits),
+            new Section("deceleration-profile",
+                    EngineSelfTest::testDecelerationProfile),
+            new Section("adjust-turn-math",
+                    EngineSelfTest::testAdjustTurnMath),
+            new Section("turn-rate-vs-velocity",
+                    EngineSelfTest::testTurnRateVsVelocity),
+            new Section("wall-stop",
+                    EngineSelfTest::testWallStop),
+            new Section("wall-damage-advanced-only",
+                    EngineSelfTest::testWallDamageAdvancedOnly),
+            new Section("wall-hit-event-at-low-speed",
+                    EngineSelfTest::testWallHitEventAtLowSpeed),
+            new Section("wall-slide",
+                    EngineSelfTest::testWallSlide),
+            new Section("gun-radar-turn-rates",
+                    EngineSelfTest::testGunRadarTurnRates),
+            new Section("gun-turn-idle-turn",
+                    EngineSelfTest::testGunTurnIdleTurn),
+            new Section("scan-rule-geometry",
+                    EngineSelfTest::testScanRuleGeometry),
+            new Section("slow-sweep-scans",
+                    EngineSelfTest::testSlowSweepScans),
+            new Section("stationary-radar-no-scan",
+                    EngineSelfTest::testStationaryRadarNoScan),
+            new Section("rescan-frozen-radar",
+                    EngineSelfTest::testRescanFrozenRadar),
+            new Section("droid-never-scans",
+                    EngineSelfTest::testDroidNeverScans),
+            new Section("gun-heat-initial",
+                    EngineSelfTest::testGunHeatInitial),
+            new Section("bullet-flight",
+                    EngineSelfTest::testBulletFlight),
+            new Section("bullet-rules-values",
+                    EngineSelfTest::testBulletRulesValues),
+            new Section("bullet-damage-and-energy",
+                    EngineSelfTest::testBulletDamageAndEnergy),
+            new Section("bullet-bullet-collision",
+                    EngineSelfTest::testBulletBulletCollision),
+            new Section("segment-intersection",
+                    EngineSelfTest::testSegmentIntersection),
+            new Section("bullet-bullet-moving-case",
+                    EngineSelfTest::testBulletBulletMovingCase),
+            new Section("get-round-num-zero-based",
+                    EngineSelfTest::testGetRoundNumZeroBased),
+            new Section("turn-order-bullets-before-robots",
+                    EngineSelfTest::testTurnOrderBulletsBeforeRobots),
+            new Section("robot-collision-cancels-move",
+                    EngineSelfTest::testRobotCollisionCancelsMove),
+            new Section("recording-replays",
+                    EngineSelfTest::testRecordingReplays),
+            new Section("event-time-equals-handler-clock",
+                    EngineSelfTest::testEventTimeEqualsHandlerClock),
+            new Section("set-turn-replaces",
+                    EngineSelfTest::testSetTurnReplaces),
+            new Section("graphics-non-null",
+                    EngineSelfTest::testGraphicsNonNull),
+            new Section("capture-caps",
+                    EngineSelfTest::testCaptureCaps),
+            new Section("console-constructor-and-close",
+                    EngineSelfTest::testConsoleConstructorAndClose),
+            new Section("wedged-console-writer",
+                    EngineSelfTest::testWedgedConsoleWriter),
+            new Section("graphics-warm-up-cold-jvm",
+                    EngineSelfTest::testGraphicsWarmUpColdJvm),
+            new Section("teammates-null-for-lone-robot",
+                    EngineSelfTest::testTeammatesNullForLoneRobot),
+            new Section("run-return-still-dispatches-events",
+                    EngineSelfTest::testRunReturnStillDispatchesEvents),
+            new Section("fresh-instance-per-round",
+                    EngineSelfTest::testFreshInstancePerRound),
+            new Section("set-fire-honors-lead",
+                    EngineSelfTest::testSetFireHonorsLead),
+            new Section("execute-in-status-dispatches-scan",
+                    EngineSelfTest::testExecuteInStatusDispatchesScan),
+            new Section("status-time-equals-event-time",
+                    EngineSelfTest::testStatusTimeEqualsEventTime),
+            new Section("get-all-events-contents",
+                    EngineSelfTest::testGetAllEventsContents),
+            new Section("versioned-robot-names",
+                    EngineSelfTest::testVersionedRobotNames),
+            new Section("robot-loader-properties-and-manifest",
+                    EngineSelfTest::testRobotLoaderPropertiesAndManifest),
+            new Section("allowlist-class-loader",
+                    EngineSelfTest::testAllowlistClassLoader),
+            new Section("condition-names",
+                    EngineSelfTest::testConditionNames),
+            new Section("lifecycle-events-and-fire-semantics",
+                    EngineSelfTest::testLifecycleEventsAndFireSemantics),
+            new Section("wait-for-ticks-and-scan-flag",
+                    EngineSelfTest::testWaitForTicksAndScanFlag),
+            new Section("per-robot-cpu-budget",
+                    EngineSelfTest::testPerRobotCpuBudget),
+            new Section("paint-cpu-charged",
+                    EngineSelfTest::testPaintCpuIsCharged),
+            new Section("spawned-thread-cpu-charged",
+                    EngineSelfTest::testSpawnedThreadCpuCharged),
+            new Section("pool-offload-denied",
+                    EngineSelfTest::testPoolOffloadDenied),
+            new Section("same-classname-mirror",
+                    EngineSelfTest::testSameClassnameMirror),
+            new Section("skipped-turn-remaining-freeze",
+                    EngineSelfTest::testSkippedTurnRemainingFreeze),
+            new Section("data-quota-enforcement",
+                    EngineSelfTest::testDataQuotaEnforcement),
+            new Section("data-directory-is-per-robot",
+                    EngineSelfTest::testDataDirectoryIsPerRobot),
+            new Section("bullet-overkill-cap",
+                    EngineSelfTest::testBulletOverkillCap),
+            new Section("output-sabotage-routed-and-fault-attribution",
+                    EngineSelfTest::testOutputSabotageRoutedAndFaultAttribution),
+            new Section("engine-residuals156",
+                    EngineSelfTest::testEngineResiduals156),
+            new Section("phase2-protocol-conformance",
+                    () -> check("phase2 protocol conformance (slice 1)",
+                            ProtocolSelfTest.runAll() == 0))
+    );
+
+    /**
+     * Runs every section, or only those whose name contains one of
+     * the filter arguments (case-insensitive substring), e.g.
+     * {@code sh build.sh determinism wall}. {@code --list} prints
+     * the section names; {@code --timeout-seconds=N} overrides the
+     * per-section watchdog. A filter matching nothing is an error,
+     * never a silent green run.
+     */
     public static void main(String[] args) throws Exception {
-        testNoOpBattleDrawsAllRounds();
-        testDeterminism();
-        testBattleControlDeterminismAndAbort();
-        testSeedSecrecyAndFreshness();
-        testNonDefaultConfig();
-        testShooting();
-        testMoverMoves();
-        testBackMoveCompletes();
-        testScanTriggeredFireUsesScanHeading();
-        testInactivityDrain();
-        testSharedInactivityCounter();
-        testRamDamageResetsInactivity();
-        testActiveRobotNotFlagged();
-        testInconclusiveBattleKill();
-        testMovementPhysicsUnits();
-        testDecelerationProfile();
-        testAdjustTurnMath();
-        testTurnRateVsVelocity();
-        testWallStop();
-        testWallDamageAdvancedOnly();
-        testWallHitEventAtLowSpeed();
-        testWallSlide();
-        testGunRadarTurnRates();
-        testGunTurnIdleTurn();
-        testScanRuleGeometry();
-        testSlowSweepScans();
-        testStationaryRadarNoScan();
-        testRescanFrozenRadar();
-        testDroidNeverScans();
-        testGunHeatInitial();
-        testBulletFlight();
-        testBulletRulesValues();
-        testBulletDamageAndEnergy();
-        testBulletBulletCollision();
-        testSegmentIntersection();
-        testBulletBulletMovingCase();
-        testGetRoundNumZeroBased();
-        testTurnOrderBulletsBeforeRobots();
-        testRobotCollisionCancelsMove();
-        testRecordingReplays();
-        testEventTimeEqualsHandlerClock();
-        testSetTurnReplaces();
-        testGraphicsNonNull();
-        testCaptureCaps();
-        testConsoleConstructorAndClose();
-        testWedgedConsoleWriter();
-        testGraphicsWarmUpColdJvm();
-        testTeammatesNullForLoneRobot();
-        testRunReturnStillDispatchesEvents();
-        testFreshInstancePerRound();
-        testSetFireHonorsLead();
-        testExecuteInStatusDispatchesScan();
-        testStatusTimeEqualsEventTime();
-        testGetAllEventsContents();
-        testVersionedRobotNames();
-        testRobotLoaderPropertiesAndManifest();
-        testAllowlistClassLoader();
-        testConditionNames();
-        testLifecycleEventsAndFireSemantics();
-        testWaitForTicksAndScanFlag();
-        testPerRobotCpuBudget();
-        testPaintCpuIsCharged();
-        testSpawnedThreadCpuCharged();
-        testPoolOffloadDenied();
-        testSameClassnameMirror();
-        testSkippedTurnRemainingFreeze();
-        testDataQuotaEnforcement();
-        testDataDirectoryIsPerRobot();
-        testBulletOverkillCap();
-        testOutputSabotageRoutedAndFaultAttribution();
-        testEngineResiduals156();
-        check("phase2 protocol conformance (slice 1)",
-                ProtocolSelfTest.runAll() == 0);
+        List<String> filters = new ArrayList<>();
+        long timeoutMillis = DEFAULT_TIMEOUT_MILLIS;
+        boolean listOnly = false;
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if (arg.equals("--list")) {
+                listOnly = true;
+            } else if (arg.equals("--help") || arg.equals("-h")) {
+                System.out.println(usage());
+                return;
+            } else if (arg.equals("--timeout-seconds")
+                    || arg.startsWith("--timeout-seconds=")) {
+                String value = arg.contains("=")
+                        ? arg.substring(arg.indexOf('=') + 1)
+                        : (i + 1 < args.length ? args[++i] : "");
+                timeoutMillis = parseTimeoutMillis(value);
+                if (timeoutMillis < 1) {
+                    System.err.println("error: --timeout-seconds needs a"
+                            + " positive number, got: " + value);
+                    System.err.println(usage());
+                    System.exit(2);
+                }
+            } else if (arg.startsWith("--")) {
+                System.err.println("error: unknown option: " + arg);
+                System.err.println(usage());
+                System.exit(2);
+            } else {
+                filters.add(arg.toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+
+        List<Section> selected = SECTIONS.stream()
+                .filter(section -> filters.isEmpty() || filters.stream()
+                        .anyMatch(section.name()::contains))
+                .toList();
+        if (listOnly) {
+            selected.forEach(section ->
+                    System.out.println(section.name()));
+            return;
+        }
+        if (selected.isEmpty()) {
+            System.err.println("error: no section matches filter(s) "
+                    + filters + " (try --list)");
+            System.exit(2);
+        }
+
+        for (Section section : selected) {
+            runSection(section, timeoutMillis);
+        }
+        System.out.println("EngineSelfTest: ran " + selected.size()
+                + " of " + SECTIONS.size() + " sections");
         if (failures == 0) {
             System.out.println("EngineSelfTest: ALL CHECKS PASSED");
         } else {
             System.out.println("EngineSelfTest: " + failures + " CHECK(S) FAILED");
             System.exit(1);
+        }
+    }
+
+    private static String usage() {
+        return "usage: EngineSelfTest [filter ...] [--list]"
+                + " [--timeout-seconds=N]\n"
+                + "  filter: case-insensitive substring of a section"
+                + " name (see --list);\n"
+                + "          a section runs if any filter matches it\n"
+                + "  --timeout-seconds: per-section watchdog budget"
+                + " (default 180)";
+    }
+
+    private static long parseTimeoutMillis(String value) {
+        try {
+            double seconds = Double.parseDouble(value);
+            if (!Double.isFinite(seconds) || seconds <= 0) {
+                return -1;
+            }
+            return Math.max(1, Math.round(seconds * 1000));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Runs one section on a daemon worker thread under the watchdog.
+     * A section that throws counts as one failure and the suite
+     * continues, so one broken area no longer hides the rest. A
+     * section that times out fails the whole run immediately: the
+     * hung thread may hold locks or a redirected System.out, so
+     * continuing in this JVM would not be trustworthy.
+     */
+    private static void runSection(Section section, long timeoutMillis)
+            throws InterruptedException {
+        System.out.println("== section: " + section.name() + " ==");
+        java.util.concurrent.atomic.AtomicReference<Throwable> thrown =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                section.body().run();
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        }, "engine-self-test-" + section.name());
+        worker.setDaemon(true);
+        worker.start();
+        worker.join(timeoutMillis);
+        if (worker.isAlive()) {
+            System.out.println("FAIL - section " + section.name()
+                    + " timed out after " + timeoutMillis + " ms");
+            for (StackTraceElement frame : worker.getStackTrace()) {
+                System.out.println("    at " + frame);
+            }
+            System.out.flush();
+            System.exit(1);
+        }
+        Throwable t = thrown.get();
+        if (t != null) {
+            failures++;
+            System.out.println("FAIL - section " + section.name()
+                    + " threw: " + t);
+            t.printStackTrace(System.out);
         }
     }
 

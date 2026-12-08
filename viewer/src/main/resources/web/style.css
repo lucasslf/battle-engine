@@ -86,4 +86,8 @@ td.num, th.num { text-align: right; }
 .history div { margin: 6px 0; }
 .history button { padding: 2px 7px; font-size: 12px; }
 .hint { color: var(--muted); font-size: 12px; }
+.trust-warning {
+  background: #3a2d1d; border: 1px solid #d8a24a; color: #ffe1b3;
+  border-radius: 6px; padding: 10px; margin: 10px 0; font-size: 12.5px;
+}
 #frameLabel { font-family: ui-monospace, monospace; font-size: 12.5px; }

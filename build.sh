@@ -1,7 +1,10 @@
 #!/bin/sh
 # Build + self-test battle-engine with plain javac/java (no Maven
 # downloads needed). Used locally and by CI.
-# Usage: sh build.sh [test]
+# Usage: sh build.sh [filter ...] [--list] [--timeout-seconds=N]
+#   Arguments go to EngineSelfTest: filters select sections by
+#   name substring (see --list), each section runs under a
+#   per-section timeout watchdog.
 set -e
 cd "$(dirname "$0")"
 
@@ -24,4 +27,4 @@ echo "== running EngineSelfTest =="
 # everywhere else; the gate checks spawn child JVMs with it
 # unset/false/invalid to prove the off state blocks). Phase 1
 # checks do not read the flag.
-PHASE2_ROBOTS_ENABLED=true exec java -cp "$MAIN_OUT:$TEST_OUT" lucasslf.battle_engine.EngineSelfTest
+PHASE2_ROBOTS_ENABLED=true exec java -cp "$MAIN_OUT:$TEST_OUT" lucasslf.battle_engine.EngineSelfTest "$@"

@@ -8,6 +8,15 @@ tweak, re-run. No account, no ladder, no network beyond localhost.
 This tutorial covers your first battle, paint debugging, seed
 pinning, watch mode, recording replay, and troubleshooting.
 
+> **Warning: only run robot jars you trust.** Local battles are not
+> sandboxed. There is no upload scanner here, and the engine's
+> allowlist classloader deliberately allows `java.io.File*` (for
+> legacy data-file robots), so a robot jar runs with your file
+> access and can read and write files on your machine during a
+> local battle. Do not run jars from untrusted sources; if you did
+> not build it or get it from someone you trust, do not battle it
+> locally.
+
 ## Install and run
 
 You need Java 21 or newer:

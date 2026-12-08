@@ -52,9 +52,12 @@ bundled bots (a mover, a shooter, a paint-demo) into
 - **Error surfacing** — bad jars, missing paths, and child-process
   crashes (exit code + stderr tail) show in the UI.
 
-Local trust model: robots are your own code on your own machine,
-so there is no sandboxing beyond the child-process boundary. The
-seed is not secret locally — that is the point of pinning it.
+Local trust model: only run robot jars you trust. Local battles
+are not sandboxed — there is no upload scanner, `java.io.File*` is
+allowed for legacy data-file robots, and a jar runs with your file
+access, so a jar from an untrusted source can read and write files
+on your machine. The seed is not secret locally — that is the
+point of pinning it.
 
 ## Headless runner
 

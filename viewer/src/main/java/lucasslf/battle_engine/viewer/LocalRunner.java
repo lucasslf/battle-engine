@@ -264,7 +264,9 @@ public final class LocalRunner {
                 + "  [--rounds N] [--width N] [--height N] [--seed N] [--tps N]\n"
                 + "  [--gun-cooling X] [--inactivity N] [--cpu-budget MS]\n"
                 + "  [--recording out.jsonl[.gz]] [--stream] [--paused]\n"
-                + "stdin control: pause | resume | step [n] | speed <tps> | stop";
+                + "stdin control: pause | resume | step [n] | speed <tps> | stop\n"
+                + "warning: only run robot jars you trust -- local battles "
+                + "are not sandboxed and a jar runs with your file access";
     }
 
     /**
