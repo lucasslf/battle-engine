@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import robocode.AdvancedRobot;
 import robocode.BattleEndedEvent;
 import robocode.Bullet;
@@ -292,8 +294,27 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
     private volatile long paintCpuNanosInPhase;
     private final PrintStream consoleOut;
 
-    /** Line-buffered capture of robot.out into console events. */
+    /**
+     * Line-buffered capture of robot.out into console events.
+     * Writes take the capture lock with a short bounded wait and
+     * drop the chunk on contention: a robot thread wedged
+     * mid-write (blocked downstream, stopped, dead holding the
+     * lock) must never stall later rounds' printing — a dropped
+     * console line is the worst case. Uncontended writes (the
+     * norm) keep exact ordering and capture semantics.
+     */
     private final class ConsoleOutputStream extends OutputStream {
+        private final ReentrantLock lock = new ReentrantLock();
+
+        private boolean tryLock() {
+            try {
+                return lock.tryLock(5, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+
         private final StringBuilder line = new StringBuilder();
         // Incremental decoder: a multi-byte UTF-8 sequence split
         // across writes must not decode to replacement chars (F9).
@@ -306,12 +327,23 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         private byte[] leftover = new byte[0];
 
         @Override
-        public synchronized void write(int b) {
+        public void write(int b) {
             write(new byte[] {(byte) b}, 0, 1);
         }
 
         @Override
-        public synchronized void write(byte[] bytes, int off, int len) {
+        public void write(byte[] bytes, int off, int len) {
+            if (!tryLock()) {
+                return;
+            }
+            try {
+                writeLocked(bytes, off, len);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void writeLocked(byte[] bytes, int off, int len) {
             byte[] chunk = new byte[leftover.length + len];
             System.arraycopy(leftover, 0, chunk, 0, leftover.length);
             System.arraycopy(bytes, off, chunk, leftover.length, len);
@@ -338,13 +370,26 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         }
 
         @Override
-        public synchronized void flush() {
+        public void flush() {
             // A flush mid-line must not split the line into two
             // console events (F9); only newline / round end emits.
         }
 
         /** Emit any partial line (round/battle end). */
-        synchronized void finishLine() {
+        void finishLine() {
+            if (!tryLock()) {
+                // Wedged writer holds the capture: drop the
+                // partial line rather than stall the engine.
+                return;
+            }
+            try {
+                finishLineLocked();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void finishLineLocked() {
             if (leftover.length > 0) {
                 java.nio.CharBuffer out = java.nio.CharBuffer.allocate(
                         leftover.length + 2);
@@ -409,25 +454,6 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
      */
     PrintStream consoleOut() {
         return consoleOut;
-    }
-
-    /**
-     * The console capture stream handed to the robot as
-     * {@code out}. Closing it must not silence the robot for the
-     * rest of the battle (the same stream object is re-set every
-     * round, so a plain PrintStream close dropped every later
-     * line, including later rounds — feedback item 7): close is
-     * a flush, mirroring the output guard's routing streams.
-     */
-    private static final class ConsolePrintStream extends PrintStream {
-        ConsolePrintStream(OutputStream out) {
-            super(out, true, StandardCharsets.UTF_8);
-        }
-
-        @Override
-        public void close() {
-            flush();
-        }
     }
 
     Map<String, String> debugPropertiesSnapshot() {
@@ -496,7 +522,7 @@ public final class RobotHost implements IBasicRobotPeer, IStandardRobotPeer,
         this.displayName = version == null ? name : name + " " + version;
         this.version = version;
         this.robotClass = robotClass;
-        this.consoleOut = new ConsolePrintStream(consoleStream);
+        this.consoleOut = new NonBlockingPrintStream(consoleStream);
     }
 
     /**

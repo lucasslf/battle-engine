@@ -1,6 +1,5 @@
 package lucasslf.battle_engine;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
@@ -8,6 +7,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -54,6 +55,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>The routing streams cannot be closed: {@code close()} is a
  *       no-op, including through a wrapping {@code PrintStream}, so
  *       {@code System.out.close()} cannot suppress engine output.</li>
+ *   <li>The routing streams never synchronize on themselves or an
+ *       internal writer ({@link NonBlockingPrintStream}) and every
+ *       sink is bounded/non-blocking, so a robot thread wedged
+ *       mid-write cannot lock console routing for later rounds.</li>
  * </ul>
  *
  * <p>Context markers: when installed by {@link DemoBattle} (the
@@ -114,17 +119,21 @@ final class RobotOutputGuard implements AutoCloseable {
             new ConcurrentHashMap<>();
     /** Robot index whose code this engine thread is executing. */
     private final ThreadLocal<Integer> context = new ThreadLocal<>();
-    /** Buffered load/reset-context output, by robot index. */
-    private final Map<Integer, ByteArrayOutputStream> contextBuffers =
+    /**
+     * Buffered load/reset-context output, by robot index.
+     * Lock-free queue of chunks: a writer wedged mid-write must
+     * never hold a lock later rounds queue behind.
+     */
+    private final Map<Integer, ContextBuffer> contextBuffers =
             new ConcurrentHashMap<>();
 
     private RobotOutputGuard(boolean emitMarkers) {
         this.realOut = System.out;
         this.realErr = System.err;
         this.emitMarkers = emitMarkers;
-        this.routingOut = new RoutingPrintStream(
+        this.routingOut = new NonBlockingPrintStream(
                 new RoutingOutputStream(true, realOut));
-        this.routingErr = new RoutingPrintStream(
+        this.routingErr = new NonBlockingPrintStream(
                 new RoutingOutputStream(false, realErr));
     }
 
@@ -197,8 +206,8 @@ final class RobotOutputGuard implements AutoCloseable {
      * legally carry console events.
      */
     byte[] drainBuffered(int robotIndex) {
-        ByteArrayOutputStream buffer = contextBuffers.remove(robotIndex);
-        return buffer == null ? new byte[0] : buffer.toByteArray();
+        ContextBuffer buffer = contextBuffers.remove(robotIndex);
+        return buffer == null ? new byte[0] : buffer.drain();
     }
 
     /**
@@ -255,17 +264,41 @@ final class RobotOutputGuard implements AutoCloseable {
         return total.addAndGet(bytes) <= MAX_ROUTED_BYTES_PER_ROBOT;
     }
 
-    /** A PrintStream that cannot be closed by robot code. */
-    private static final class RoutingPrintStream extends PrintStream {
-        RoutingPrintStream(OutputStream out) {
-            super(out, true, StandardCharsets.UTF_8);
+    /** Bounded lock-free chunk queue for context output. */
+    private static final class ContextBuffer {
+        private final ConcurrentLinkedQueue<byte[]> chunks =
+                new ConcurrentLinkedQueue<>();
+        private final AtomicInteger size = new AtomicInteger();
+
+        void offer(byte[] bytes, int off, int len) {
+            // Reserve room first; excess is dropped, never queued
+            // behind a lock another writer may wedge holding.
+            int reserved;
+            int current;
+            do {
+                current = size.get();
+                reserved = Math.min(len,
+                        MAX_BUFFERED_CONTEXT_BYTES - current);
+                if (reserved <= 0) {
+                    return;
+                }
+            } while (!size.compareAndSet(current, current + reserved));
+            byte[] chunk = new byte[reserved];
+            System.arraycopy(bytes, off, chunk, 0, reserved);
+            chunks.add(chunk);
         }
 
-        @Override
-        public void close() {
-            // No-op: System.out.close() must not suppress engine
-            // output or break routing for the opponent.
-            flush();
+        byte[] drain() {
+            byte[] all = new byte[size.get()];
+            int pos = 0;
+            byte[] chunk;
+            while ((chunk = chunks.poll()) != null) {
+                int n = Math.min(chunk.length, all.length - pos);
+                System.arraycopy(chunk, 0, all, pos, n);
+                pos += n;
+            }
+            return pos == all.length ? all
+                    : java.util.Arrays.copyOf(all, pos);
         }
     }
 
@@ -294,17 +327,10 @@ final class RobotOutputGuard implements AutoCloseable {
                 // round_started), capped like all
                 // routed output. Never the real streams.
                 if (withinCap(out, contextIndex, len)) {
-                    ByteArrayOutputStream buffer = contextBuffers
+                    contextBuffers
                             .computeIfAbsent(contextIndex,
-                                    key -> new ByteArrayOutputStream());
-                    synchronized (buffer) {
-                        int room = MAX_BUFFERED_CONTEXT_BYTES
-                                - buffer.size();
-                        if (room > 0) {
-                            buffer.write(bytes, off,
-                                    Math.min(len, room));
-                        }
-                    }
+                                    key -> new ContextBuffer())
+                            .offer(bytes, off, len);
                 }
                 return;
             }

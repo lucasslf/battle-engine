@@ -275,6 +275,8 @@ public final class LocalRunner {
     private static final class TeeRecordingWriter implements RecordingWriter {
         private final List<Writer> sinks;
         private final boolean flushEach;
+        private final java.util.concurrent.locks.ReentrantLock lock =
+                new java.util.concurrent.locks.ReentrantLock();
 
         TeeRecordingWriter(List<Writer> sinks, boolean flushEach) {
             this.sinks = sinks;
@@ -282,7 +284,31 @@ public final class LocalRunner {
         }
 
         @Override
-        public synchronized void writeEvent(String json) throws IOException {
+        public void writeEvent(String json) throws IOException {
+            lock.lock();
+            try {
+                writeLocked(json);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        @Override
+        public boolean tryWriteEvent(String json) throws IOException {
+            // Console events from robot threads: drop rather
+            // than block behind a wedged sink flush.
+            if (!lock.tryLock()) {
+                return false;
+            }
+            try {
+                writeLocked(json);
+                return true;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void writeLocked(String json) throws IOException {
             for (Writer sink : sinks) {
                 sink.write(json);
                 sink.write('\n');
@@ -293,7 +319,16 @@ public final class LocalRunner {
         }
 
         @Override
-        public synchronized void close() throws IOException {
+        public void close() throws IOException {
+            lock.lock();
+            try {
+                closeLocked();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private void closeLocked() throws IOException {
             IOException failure = null;
             for (Writer sink : sinks) {
                 try {

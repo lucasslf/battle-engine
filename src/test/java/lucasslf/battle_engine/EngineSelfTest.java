@@ -40,6 +40,7 @@ import lucasslf.battle_engine.test.ExecInStatusRobot;
 import lucasslf.battle_engine.test.GraphicsProbeRobot;
 import lucasslf.battle_engine.test.CaptureFloodRobot;
 import lucasslf.battle_engine.test.ConsoleProbeRobot;
+import lucasslf.battle_engine.test.WedgedConsoleRobot;
 import lucasslf.battle_engine.test.NameRecorderRobot;
 import lucasslf.battle_engine.test.StatusTimeRobot;
 import lucasslf.battle_engine.test.LeadProbeRobot;
@@ -126,6 +127,7 @@ public final class EngineSelfTest {
         testGraphicsNonNull();
         testCaptureCaps();
         testConsoleConstructorAndClose();
+        testWedgedConsoleWriter();
         testGraphicsWarmUpColdJvm();
         testTeammatesNullForLoneRobot();
         testRunReturnStillDispatchesEvents();
@@ -1985,6 +1987,31 @@ public final class EngineSelfTest {
                         && lastConstructor > secondRoundStarted);
         check("console: setup lines precede run() lines",
                 firstConstructor < recording.indexOf("console-run"));
+    }
+
+    /**
+     * Augur/Garm stall: a robot thread wedged mid-write holding
+     * the shared console stream monitors must not block later
+     * rounds' printing (or acting). The probe parks a thread on
+     * both System.out's and out's monitors forever in round 1;
+     * every round's lines must still land, in order.
+     */
+    private static void testWedgedConsoleWriter() throws Exception {
+        BattleConfig config = BattleConfig.builder().seed(5).rounds(3)
+                .maxTurnsPerRound(30).build();
+        String recording = runSpecsToString(
+                UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb5"),
+                config,
+                RobotSpec.fromClass(WedgedConsoleRobot.class),
+                RobotSpec.fromInstance("NoOp", new NoOpRobot()));
+        check("console: wedged writer does not block System.out rounds",
+                countOccurrences(recording, "wedge-sysout-round") == 3);
+        check("console: wedged writer does not block out rounds",
+                countOccurrences(recording, "wedge-out-round") == 3);
+        check("console: printf/append bypass wedged writer",
+                countOccurrences(recording, "wedge-printf-7") == 3
+                        && countOccurrences(recording,
+                                "wedge-append") == 3);
     }
 
     /**

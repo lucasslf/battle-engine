@@ -1968,7 +1968,11 @@ public final class BattleEngine {
             return;
         }
         try {
-            recording.writeEvent("{\"type\":\"console\",\"battleId\":"
+            // tryWriteEvent: console is best-effort and emitted
+            // from robot threads mid-print; never block a robot
+            // (or hold its console capture lock) behind a wedged
+            // recording writer.
+            recording.tryWriteEvent("{\"type\":\"console\",\"battleId\":"
                     + Json.string(battleId.toString())
                     + ",\"round\":" + Math.max(1, round)
                     + ",\"turn\":" + turn
